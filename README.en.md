@@ -1,0 +1,44 @@
+# Codex Desktop Bridge (`codex-bridge`)
+
+[简体中文](README.md) · **English**
+
+Zero-dependency local MCP plugin for **Google Antigravity** to collaborate directly with live **OpenAI Codex Desktop** sessions per workspace on Windows—without `thread-store conflict` write locks and without shell quoting bugs.
+
+## Features
+
+- **Live Desktop Co-piloting**: Enqueues prompts directly into open Codex Desktop threads via `codex.exe queue --thread <uuid>` and reads replies read-only from `~/.codex/sessions/.../*.jsonl`.
+- **Per-Workspace Isolation**: Maps each project directory (`cwd`) to its own Codex Desktop thread in a machine-local `threads.json` (gitignored).
+- **Session Title Discovery**: Reads `~/.codex/session_index.jsonl` so `codex_list_threads` shows human-readable conversation names (`threadName`) alongside workspace paths and UUIDs.
+- **Idempotent Timeout Recovery**: Tracks in-flight `request_id` per thread; if a long Codex turn exceeds `timeoutSeconds` (default `120s`, max `150s`), use `codex_wait` to resume waiting without resending.
+- **Zero External Dependencies**: Pure Node.js ESM (`Node.js >= 20`).
+
+## Quick Install (Windows PowerShell)
+
+```powershell
+git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gemini\config\plugins\codex-bridge"
+```
+
+Then open a **new session** in Antigravity (or check **Customizations → Installed** to verify `Codex Desktop Bridge` is enabled).
+
+## MCP Tools
+
+| Tool | Purpose |
+| :--- | :--- |
+| `codex_ask` | Queue a message to the workspace's bound Codex Desktop thread and wait for its completed reply |
+| `codex_wait` | Resume waiting for a timed-out or in-flight `request_id` without resending |
+| `codex_list_threads` | Show saved `threads.json` bindings and discover recent Codex Desktop sessions with `threadName` |
+| `codex_bind_thread` | Bind or update a workspace directory (`cwd`) to a Codex Desktop `threadId` |
+| `codex_unbind_thread` | Remove a workspace binding |
+
+## Usage
+
+1. Keep the target project's conversation open in **Codex Desktop**.
+2. In Antigravity, ask naturally (or trigger `/codex-collab`):
+   - *"List and bind the Codex Desktop session for this project"*
+   - *"Ask Codex to review my current changes without editing files"*
+3. To sync updates on another computer later, simply run `git pull` inside `%USERPROFILE%\.gemini\config\plugins\codex-bridge`—your local `threads.json` is gitignored and preserved.
+
+## Environment Variables (Optional)
+
+- `CODEX_HOME`: Override default `~/.codex` directory.
+- `CODEX_EXE`: Override auto-detected `codex.exe` path from the `OpenAI.Codex` Appx package.
