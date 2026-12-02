@@ -61,6 +61,10 @@ function clampTimeout(value, fallback = 120) {
   return Math.max(0, Math.min(150, n));
 }
 
+function buildWaitCommand(threadId, requestId, timeoutSeconds = 600) {
+  return `node "${__filename}" --wait --thread ${threadId} --request-id ${requestId} --timeout ${timeoutSeconds}`;
+}
+
 // ---------------------------------------------------------------------------
 // Thread bindings persistence (threads.json)
 // ---------------------------------------------------------------------------
@@ -568,7 +572,7 @@ const TOOLS = [
   {
     name: "codex_ask",
     description:
-      "Send a message to the live OpenAI Codex Desktop session bound to a project (via `codex.exe queue`) and wait read-only for its completed reply. Avoids thread-store lock conflicts and shell quoting bugs. If status is 'timeout' or 'in_flight', call `codex_wait` with the returned request_id instead of resending.",
+      "Send a message to the live OpenAI Codex Desktop session bound to a project (via `codex.exe queue`) without shell quoting bugs or thread-store lock conflicts. Defaults to a 3s short wait so long Codex turns return `status: 'queued'` + `wait_command` immediately without blocking the user chat; launch `wait_command` via `run_command` (WaitMsBeforeAsync: 500) to wait asynchronously in the background and auto-wake on completion, or call `codex_wait` with the returned request_id. Never resend on 'queued', 'timeout', or 'in_flight'.",
     inputSchema: {
       type: "object",
       properties: {
@@ -589,7 +593,7 @@ const TOOLS = [
         timeoutSeconds: {
           type: "number",
           description:
-            "Seconds to wait for completion (default 120, max 150 to stay under Antigravity's 180s MCP limit).",
+            "Seconds to wait synchronously before returning (default 3 for non-blocking chat; 0 returns immediately after enqueue; max 150 for blocking wait).",
         },
         force: {
           type: "boolean",
@@ -603,7 +607,7 @@ const TOOLS = [
   {
     name: "codex_wait",
     description:
-      "Continue waiting read-only for a previously queued Codex Desktop request without resending the prompt. Use this whenever `codex_ask` returned status 'timeout' or 'in_flight'.",
+      "Check or wait read-only for a previously queued Codex Desktop request without resending the prompt. Use timeoutSeconds=0 for an instant non-blocking status check, or run the returned `wait_command` in a background task so the user can keep chatting while waiting.",
     inputSchema: {
       type: "object",
       properties: {
@@ -797,14 +801,15 @@ async function handleToolCall(name, args = {}) {
           thread_id: tid,
           request_id: existingPending.requestId,
           started_at: existingPending.startedAt,
+          wait_command: buildWaitCommand(tid, existingPending.requestId),
           error:
-            "A previous request on this thread has not completed yet. Call codex_wait with this request_id (or pass force: true to enqueue a new message anyway).",
+            "A previous request on this thread has not completed yet. Run `wait_command` in the background or call codex_wait with this request_id (or pass force: true to enqueue a new message anyway).",
         };
       }
     }
 
     const requestId = crypto.randomUUID();
-    const timeoutSeconds = clampTimeout(args.timeoutSeconds, 120);
+    const timeoutSeconds = clampTimeout(args.timeoutSeconds, 3);
 
     await enqueueMessage(tid, requestId, args.message);
     pendingRequests.set(tid, {
@@ -814,15 +819,36 @@ async function handleToolCall(name, args = {}) {
       startedAt: new Date().toISOString(),
     });
 
+    if (timeoutSeconds === 0) {
+      return {
+        status: "queued",
+        thread_id: tid,
+        request_id: requestId,
+        turn_id: null,
+        wait_command: buildWaitCommand(tid, requestId),
+        binding_source: resolved.source,
+        matched_path: resolved.matchedPath || null,
+        note: "Message queued to Codex Desktop. Launch `wait_command` via run_command (WaitMsBeforeAsync: 500) to wait in the background without blocking user chat, or call codex_wait later.",
+      };
+    }
+
     const tracker = new ReplyTracker(tid, requestId);
     const res = await waitForReply(sessionFile, tracker, timeoutSeconds);
     if (res.status === "completed" || res.status === "failed") {
       pendingRequests.delete(tid);
+      return {
+        ...res,
+        binding_source: resolved.source,
+        matched_path: resolved.matchedPath || null,
+      };
     }
     return {
       ...res,
+      status: timeoutSeconds <= 10 ? "queued" : "timeout",
+      wait_command: buildWaitCommand(tid, requestId),
       binding_source: resolved.source,
       matched_path: resolved.matchedPath || null,
+      note: "Codex Desktop is still working. Launch `wait_command` via run_command (WaitMsBeforeAsync: 500) so the user can keep chatting while waiting; do NOT resend via codex_ask.",
     };
   }
 
@@ -853,8 +879,12 @@ async function handleToolCall(name, args = {}) {
       if (pendingRequests.get(tid)?.requestId === reqId) {
         pendingRequests.delete(tid);
       }
+      return res;
     }
-    return res;
+    return {
+      ...res,
+      wait_command: buildWaitCommand(tid, reqId),
+    };
   }
 
   throw new Error(`Unknown tool: ${name}`);
@@ -901,7 +931,7 @@ async function handleRpc(msg) {
           },
           serverInfo: {
             name: "codex-bridge",
-            version: "1.0.0",
+            version: "1.1.0",
           },
         },
       });
@@ -1028,11 +1058,57 @@ function drainBuffer() {
   }
 }
 
-process.stdin.on("data", (chunk) => {
-  inBuf = inBuf.length > 0 ? Buffer.concat([inBuf, chunk]) : chunk;
-  drainBuffer();
-});
+// ---------------------------------------------------------------------------
+// Standalone CLI `--wait` mode (for non-blocking Antigravity background tasks)
+// ---------------------------------------------------------------------------
 
-process.stdin.on("end", () => {
-  process.exit(0);
-});
+async function runWaitCli(argv) {
+  let threadId = null;
+  let requestId = null;
+  let timeoutSeconds = 600;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--wait") continue;
+    if (arg === "--thread" && i + 1 < argv.length) {
+      threadId = argv[++i];
+    } else if (arg === "--request-id" && i + 1 < argv.length) {
+      requestId = argv[++i];
+    } else if (arg === "--timeout" && i + 1 < argv.length) {
+      const parsed = Number(argv[++i]);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 86400) {
+        throw new Error("--timeout must be a number between 0 and 86400");
+      }
+      timeoutSeconds = parsed;
+    }
+  }
+
+  const tid = validateUuid(threadId, "--thread");
+  const reqId = validateUuid(requestId, "--request-id");
+  const sessionFile = await findSessionFile(tid);
+  const tracker = new ReplyTracker(tid, reqId);
+  const result = await waitForReply(sessionFile, tracker, timeoutSeconds);
+  if (result.status === "timeout") {
+    result.wait_command = buildWaitCommand(tid, reqId, timeoutSeconds);
+  }
+  process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+  process.exit(result.status === "completed" ? 0 : 2);
+}
+
+if (process.argv.includes("--wait")) {
+  runWaitCli(process.argv.slice(2)).catch((err) => {
+    process.stdout.write(
+      JSON.stringify({ status: "error", error: err.message || String(err) }, null, 2) + "\n"
+    );
+    process.exit(2);
+  });
+} else {
+  process.stdin.on("data", (chunk) => {
+    inBuf = inBuf.length > 0 ? Buffer.concat([inBuf, chunk]) : chunk;
+    drainBuffer();
+  });
+
+  process.stdin.on("end", () => {
+    process.exit(0);
+  });
+}

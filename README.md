@@ -2,16 +2,19 @@
 
 **简体中文** · [English](README.en.md)
 
-零外部依赖的 **Google Antigravity** 本地 MCP 插件，用于在 Windows 上直接与 **OpenAI Codex 桌面端**已打开的活会话进行多轮协作——每个项目独立绑定专属会话，避免 `thread-store conflict` 写锁冲突，彻底告别 Shell 参数转义问题。
+零外部依赖的 **Google Antigravity** 本地 MCP 插件，用于在 Windows 上直接与 **OpenAI Codex 桌面端**已打开的活会话进行多轮协作——每个项目独立绑定专属会话，避免 `thread-store conflict` 写锁冲突、告别 Shell 参数转义问题，并支持**等待 Codex 回复期间继续正常与 Antigravity 对话**。
 
 ---
 
 ## 核心特性
 
+- **边等边聊 + 自动唤醒（`v1.1.0`）**：
+  - `codex_ask` 默认只短等 **3 秒**（简单问题秒回；长任务立刻返回 `status: "queued"` 与 `wait_command`，绝不卡死主对话）。
+  - Antigravity 拿到 `wait_command` 后通过后台轻量只读 Node 进程（`node mcp-server.mjs --wait ...`，`0` 额外 Token 消耗，最高可等 10 分钟）监听 `.jsonl`，0.5 秒释放对话框让你继续正常聊天，Codex 回复完毕后自动唤醒主会话呈现结果。
 - **直连 Codex 桌面端活窗口**：通过 `codex.exe queue --thread <uuid>` 将消息投入桌面端已打开的线程，并以**只读模式**监听 `~/.codex/sessions/.../*.jsonl` 获取最终回复（永不抢占写锁，桌面端实时可见、随时可人工接管）。
-- **一项目一专属会话**：项目目录（`cwd`）到 Codex `threadId` 的映射持久化在本地 `threads.json`（已加入 `.gitignore`，多台电脑互不干扰）。
+- **一项目一专属会话 & 多项目并发**：项目目录（`cwd`）到 Codex `threadId` 的映射持久化在本地 `threads.json`（已加入 `.gitignore`，多台电脑互不干扰）；不同项目/不同线程天然支持多路并发。
 - **自动识别会话标题**：自动读取 `~/.codex/session_index.jsonl`，调用 `codex_list_threads` 时会同时展示你在 Codex 桌面端起的会话名称（`threadName`）、工作区路径与线程 UUID。
-- **超时幂等续等防重发**：内存托管当前线程的 `request_id`；若 Codex 思考/执行时间较长触发超时（默认 `120s`，上限 `150s`，确保在 Antigravity 180s MCP 限制内安全返回），通过 `codex_wait` 按同一 `request_id` 续等，绝不重复派发任务。
+- **防重复发送保护**：内存按 `threadId` 托管 `request_id`，前一条请求未完成时默认返回 `in_flight` 拦住，防止超时后重复派发。
 - **零外部依赖**：纯 Node.js ESM 实现（要求 **Node.js ≥ 20**），无需 `npm install`。
 
 ---
@@ -29,20 +32,22 @@ git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gem
 安装完成后：
 1. 在 Antigravity 中打开 **Customizations → Installed**，确认 **Codex Desktop Bridge** 已开启。
 2. **新建一个会话**，插件的 5 个 MCP 工具与 `/codex-collab` Skill 即会自动生效。
+3. *（可选）* 如果开启了终端命令审批，可将只读监听命令（如 `node *codex-bridge*--wait*`）加入命令白名单，实现全程无弹窗后台等待。
 
 后续在另一台电脑同步更新只需进入插件目录执行 `git pull`，不会影响各自的本地 `threads.json`。
 
 ---
 
-## 提供的 5 个 MCP 工具
+## 提供的 5 个 MCP 工具 + 后台监听模式
 
-| 工具名 | 用途 |
+| 工具 / 命令 | 用途 |
 | :--- | :--- |
-| `codex_ask` | 按工作区路径（或显式 `threadId`）向对应的 Codex 桌面端会话发送消息并等待回复 |
-| `codex_wait` | 当 `codex_ask` 返回 `timeout` 或 `in_flight` 时，按同一 `request_id` 继续等待而不重发 |
+| `codex_ask` | 按工作区路径（或显式 `threadId`）向对应的 Codex 桌面端会话发消息；默认短等 `3s`，未完成则立刻返回 `queued` 和 `wait_command`（可传 `timeoutSeconds` 覆盖，最大 `150`） |
+| `codex_wait` | 只读查询或等待指定 `request_id`（传 `timeoutSeconds: 0` 可立即秒查状态） |
 | `codex_list_threads` | 查看 `threads.json` 中已保存的项目绑定，并扫描 `~/.codex/sessions/` 发现近期会话（含 `threadName`） |
 | `codex_bind_thread` | 将指定项目目录（`cwd`）绑定或更新到某个 Codex 桌面端 `threadId` |
 | `codex_unbind_thread` | 移除指定项目目录的绑定关系 |
+| `node dist/mcp-server.mjs --wait ...` | 独立只读后台监听模式（默认等 `600s`），用于 Antigravity 后台任务零 Token 等待并自动唤醒 |
 
 ---
 
@@ -51,8 +56,8 @@ git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gem
 1. 保持 **Codex 桌面端**中目标项目的协作会话处于打开状态。
 2. 在 Antigravity 中打开对应项目，直接用自然语言对话（或输入 `/codex-collab` 触发）：
    - **首次绑定项目**：`“列出当前项目可用的 Codex 桌面端会话并帮我绑定”`
-   - **发起协作**：`“让 Codex 审查一下当前改动，先不要修改文件”`
-   - **超时续等**：`“继续等待刚才超时的 Codex 回复”`
+   - **发起协作（不阻塞聊天）**：`“让 Codex 审查一下当前改动，先不要修改文件”` —— 发完后你可以继续跟 Antigravity 聊别的事，Codex 回完会自动通知。
+   - **秒查状态**：`“Codex 回复了吗？”`
 
 > **注意**：不要对 Codex 桌面端已经打开的线程直接运行 `codex exec resume`，否则会触发 `thread-store conflict: already has an active writer`。
 
