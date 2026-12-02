@@ -1,0 +1,12 @@
+{
+  "name": "codex-bridge",
+  "displayName": "Codex Desktop Bridge",
+  "version": "1.0.0",
+  "description": "Global MCP bridge for multi-turn collaboration with live OpenAI Codex Desktop sessions per workspace without thread-store lock conflicts.",
+  "repository": "https://github.com/Funny-niice/codex-bridge",
+  "suggestedPrompts": [
+    "列出当前项目可用的 Codex 桌面端会话并绑定",
+    "让 Codex 审查当前项目的架构和改动，暂不修改文件",
+    "继续等待刚才超时的 Codex 回复"
+  ]
+}
