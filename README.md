@@ -11,7 +11,7 @@
 - **边等边聊 + 自动唤醒（`v1.1.0`）**：
   - `codex_ask` 默认只短等 **3 秒**（简单问题秒回；长任务立刻返回 `status: "queued"` 与 `wait_command`，绝不卡死主对话）。
   - Antigravity 拿到 `wait_command` 后通过后台轻量只读 Node 进程（`node mcp-server.mjs --wait ...`，`0` 额外 Token 消耗，最高可等 10 分钟）监听 `.jsonl`，0.5 秒释放对话框让你继续正常聊天，Codex 回复完毕后自动唤醒主会话呈现结果。
-- **直连 Codex 桌面端活窗口**：通过 `codex.exe queue --thread <uuid>` 将消息投入桌面端已打开的线程，并以**只读模式**监听 `~/.codex/sessions/.../*.jsonl` 获取最终回复（永不抢占写锁，桌面端实时可见、随时可人工接管）。
+- **直连 Codex 桌面端活窗口**：通过 `codex.exe queue --thread <uuid>` 将消息投入桌面端已打开的线程，并以**只读模式**监听 `~/.codex/sessions/.../*.jsonl` 获取最终回复（永不抢占写锁，桌面端实时可见、随时可人工接管；支持 `<threadId>_<segmentUuid>.jsonl` 分片日志及等待期间自动无缝切换新分片）。
 - **一项目一专属会话 & 多项目并发**：项目目录（`cwd`）到 Codex `threadId` 的映射持久化在本地 `threads.json`（已加入 `.gitignore`，多台电脑互不干扰）；不同项目/不同线程天然支持多路并发。
 - **自动识别会话标题**：自动读取 `~/.codex/session_index.jsonl`，调用 `codex_list_threads` 时会同时展示你在 Codex 桌面端起的会话名称（`threadName`）、工作区路径与线程 UUID。
 - **防重复发送保护**：内存按 `threadId` 托管 `request_id`，前一条请求未完成时默认返回 `in_flight` 拦住，防止超时后重复派发。

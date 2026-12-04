@@ -9,7 +9,7 @@ Zero-dependency local MCP plugin for **Google Antigravity** to collaborate direc
 - **Non-Blocking Chat While Waiting (`v1.1.0`)**:
   - `codex_ask` defaults to a **3-second short wait** (instant answers return right away; longer Codex turns return `status: "queued"` + a ready-to-run `wait_command` without locking the chat).
   - Antigravity runs `node dist/mcp-server.mjs --wait ...` as a lightweight read-only background task (`WaitMsBeforeAsync: 500`, zero LLM token overhead, up to 10 min wait), freeing the chat immediately and waking up automatically when Codex completes.
-- **Live Desktop Co-piloting**: Enqueues prompts directly into open Codex Desktop threads via `codex.exe queue --thread <uuid>` and reads replies read-only from `~/.codex/sessions/.../*.jsonl`.
+- **Live Desktop Co-piloting**: Enqueues prompts directly into open Codex Desktop threads via `codex.exe queue --thread <uuid>` and reads replies read-only from `~/.codex/sessions/.../*.jsonl` (supports rotated `<threadId>_<segmentUuid>.jsonl` segments and automatic live rollover switching while waiting).
 - **Per-Workspace Isolation & Multi-Thread Concurrency**: Maps each project directory (`cwd`) to its own Codex Desktop thread in a machine-local `threads.json` (gitignored). Multiple projects/threads run concurrently without blocking each other.
 - **Session Title Discovery**: Reads `~/.codex/session_index.jsonl` so `codex_list_threads` shows human-readable conversation names (`threadName`) alongside workspace paths and UUIDs.
 - **Idempotent In-Flight Guard**: Tracks pending `request_id` per thread to prevent accidental duplicate sends.
