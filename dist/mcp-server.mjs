@@ -219,8 +219,10 @@ async function walkJsonlFiles(dir, out = []) {
 async function findSessionFile(threadId) {
   const sessionsDir = path.join(getCodexHome(), "sessions");
   const allFiles = await walkJsonlFiles(sessionsDir);
-  const suffix = `${threadId.toLowerCase()}.jsonl`;
-  const matches = allFiles.filter((f) => path.basename(f).toLowerCase().endsWith(suffix));
+  const idLower = threadId.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Match both `<prefix>-<threadId>.jsonl` and rotated `<prefix>-<threadId>_<segmentUuid>.jsonl`
+  const nameRe = new RegExp(`(?:^|-)${idLower}(?:_[^.]+)?\\.jsonl$`, "i");
+  const matches = allFiles.filter((f) => nameRe.test(path.basename(f)));
   if (matches.length === 0) {
     throw new Error(
       `No session JSONL file found for thread ${threadId} under ${sessionsDir}. Check the thread ID and ensure Codex Desktop has created this session.`
@@ -281,7 +283,7 @@ async function readSessionMetaSummary(filePath) {
     const slice = firstNewline >= 0 ? head.slice(0, firstNewline) : head;
 
     const base = path.basename(filePath, ".jsonl");
-    const uuidMatch = base.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
+    const uuidMatch = base.match(/(?:^|-)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f-]+)?$/i);
     const sessionId =
       extractJsonStringField(slice, "session_id") ||
       extractJsonStringField(slice, "id") ||
@@ -472,11 +474,13 @@ function sleep(ms) {
 
 async function waitForReply(filePath, tracker, timeoutSeconds) {
   const deadline = Date.now() + timeoutSeconds * 1000;
+  let currentFile = filePath;
   let offset = 0;
   let leftover = Buffer.alloc(0);
   const readBuf = Buffer.alloc(65536);
+  let lastRolloverCheck = Date.now();
 
-  const fh = await fsp.open(filePath, "r");
+  let fh = await fsp.open(currentFile, "r");
   try {
     while (true) {
       const st = await fh.stat();
@@ -516,6 +520,24 @@ async function waitForReply(filePath, tracker, timeoutSeconds) {
       }
 
       if (progressed) continue;
+
+      if (Date.now() - lastRolloverCheck >= 2000) {
+        lastRolloverCheck = Date.now();
+        try {
+          const latestFile = await findSessionFile(tracker.threadId);
+          if (latestFile && latestFile !== currentFile) {
+            const nextFh = await fsp.open(latestFile, "r");
+            await fh.close();
+            currentFile = latestFile;
+            fh = nextFh;
+            offset = 0;
+            leftover = Buffer.alloc(0);
+            continue;
+          }
+        } catch {
+          // ignore transient discovery errors while polling
+        }
+      }
 
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
