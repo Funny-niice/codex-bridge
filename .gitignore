@@ -1,6 +1,7 @@
 # Machine-local project-to-thread bindings (contains local paths & session UUIDs)
 threads.json
 threads.json.*.tmp
+dist/node.exe
 
 # OS / editor noise
 .DS_Store
