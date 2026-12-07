@@ -42,7 +42,8 @@ Then open a **new session** in Antigravity (or check **Customizations → Instal
    - *"Ask Codex to review my current changes without editing files"* — Antigravity backgrounds the watcher so you can keep chatting while Codex works.
 3. To sync updates on another computer later, simply run `git pull` inside `%USERPROFILE%\.gemini\config\plugins\codex-bridge`—your local `threads.json` is gitignored and preserved.
 
-## Environment Variables (Optional)
+## Environment Variables & Remote SSH Mode (Optional)
 
 - `CODEX_HOME`: Override default `~/.codex` directory.
 - `CODEX_EXE`: Override auto-detected `codex.exe` path from the `OpenAI.Codex` Appx package.
+- `--ssh-target <user>@<tailscale-ip>` (or `CODEX_BRIDGE_SSH_TARGET`): Remote SSH passthrough mode when Antigravity and Codex Desktop run on separate Windows machines (e.g., over Tailscale). Launch via `ssh -o BatchMode=yes <user>@<tailscale-ip> <remote-path>\dist\run.cmd --ssh-target <user>@<tailscale-ip>` in `mcp_config.json` so `wait_command` automatically prefixes `ssh`.

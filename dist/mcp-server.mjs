@@ -61,7 +61,28 @@ function clampTimeout(value, fallback = 120) {
   return Math.max(0, Math.min(150, n));
 }
 
+function getSshTarget() {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--ssh-target" && i + 1 < argv.length) {
+      return argv[i + 1].trim();
+    }
+    if (argv[i].startsWith("--ssh-target=")) {
+      return argv[i].slice("--ssh-target=".length).trim();
+    }
+  }
+  return (process.env.CODEX_BRIDGE_SSH_TARGET || "").trim();
+}
+
 function buildWaitCommand(threadId, requestId, timeoutSeconds = 600) {
+  const sshTarget = getSshTarget();
+  if (sshTarget) {
+    const runCmdPath = path.join(__dirname, "run.cmd");
+    if (process.platform === "win32" && fs.existsSync(runCmdPath)) {
+      return `ssh -o BatchMode=yes ${sshTarget} ${runCmdPath} --wait --thread ${threadId} --request-id ${requestId} --timeout ${timeoutSeconds}`;
+    }
+    return `ssh -o BatchMode=yes ${sshTarget} node "${__filename}" --wait --thread ${threadId} --request-id ${requestId} --timeout ${timeoutSeconds}`;
+  }
   return `node "${__filename}" --wait --thread ${threadId} --request-id ${requestId} --timeout ${timeoutSeconds}`;
 }
 
@@ -953,7 +974,7 @@ async function handleRpc(msg) {
           },
           serverInfo: {
             name: "codex-bridge",
-            version: "1.1.0",
+            version: "1.2.0",
           },
         },
       });

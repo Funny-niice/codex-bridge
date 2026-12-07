@@ -63,7 +63,8 @@ git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gem
 
 ---
 
-## 可选环境变量
+## 可选环境变量与跨机 SSH 模式
 
 - `CODEX_HOME`：自定义 Codex 数据目录（默认 `~/.codex`）。
 - `CODEX_EXE`：手动指定 `codex.exe` 路径（默认在 Windows 上自动通过 `Get-AppxPackage OpenAI.Codex` 探测）。
+- `--ssh-target <user>@<tailscale-ip>`（或环境变量 `CODEX_BRIDGE_SSH_TARGET`）：跨电脑 SSH 透传模式。当 Antigravity 与 Codex 桌面端运行在不同 Windows 电脑上时（如通过 Tailscale 组网），可在客户端 `mcp_config.json` 中通过 `ssh -o BatchMode=yes <user>@<tailscale-ip> <B机路径>\dist\run.cmd --ssh-target <user>@<tailscale-ip>` 启动远端服务，后台 `wait_command` 会自动附带 `ssh` 前缀。
