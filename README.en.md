@@ -6,6 +6,7 @@ Zero-dependency local MCP plugin for **Google Antigravity** to collaborate direc
 
 ## Features
 
+- **Remote SSH Passthrough (`v1.2.0`)**: Run Antigravity (Machine A) and Codex Desktop (Machine B) on separate Windows machines over Tailscale/LAN. With `--ssh-target <user>@<tailscale-ip>` (or `CODEX_BRIDGE_SSH_TARGET`) and `dist/run.cmd` (auto-detecting bundled `dist/node.exe`, `%ProgramFiles%\nodejs\node.exe`, or `node`), `wait_command` automatically prefixes `ssh -o BatchMode=yes` for non-blocking remote background waits.
 - **Non-Blocking Chat While Waiting (`v1.1.0`)**:
   - `codex_ask` defaults to a **3-second short wait** (instant answers return right away; longer Codex turns return `status: "queued"` + a ready-to-run `wait_command` without locking the chat).
   - Antigravity runs `node dist/mcp-server.mjs --wait ...` as a lightweight read-only background task (`WaitMsBeforeAsync: 500`, zero LLM token overhead, up to 10 min wait), freeing the chat immediately and waking up automatically when Codex completes.
@@ -46,4 +47,26 @@ Then open a **new session** in Antigravity (or check **Customizations → Instal
 
 - `CODEX_HOME`: Override default `~/.codex` directory.
 - `CODEX_EXE`: Override auto-detected `codex.exe` path from the `OpenAI.Codex` Appx package.
-- `--ssh-target <user>@<tailscale-ip>` (or `CODEX_BRIDGE_SSH_TARGET`): Remote SSH passthrough mode when Antigravity and Codex Desktop run on separate Windows machines (e.g., over Tailscale). Launch via `ssh -o BatchMode=yes <user>@<tailscale-ip> <remote-path>\dist\run.cmd --ssh-target <user>@<tailscale-ip>` in `mcp_config.json` so `wait_command` automatically prefixes `ssh`.
+- `--ssh-target <user>@<tailscale-ip>` (or `CODEX_BRIDGE_SSH_TARGET`): Remote SSH passthrough mode when Antigravity and Codex Desktop run on separate Windows machines (e.g., over Tailscale). Example `mcp_config.json` on Machine A:
+  ```json
+  {
+    "mcpServers": {
+      "codex_bridge_remote": {
+        "command": "ssh",
+        "args": [
+          "-o", "BatchMode=yes",
+          "-o", "ServerAliveInterval=30",
+          "<user>@<tailscale-ip>",
+          "<remote-path>\\dist\\run.cmd --ssh-target <user>@<tailscale-ip>"
+        ],
+        "tools": {
+          "codex_ask": { "eager": true },
+          "codex_wait": { "eager": true },
+          "codex_list_threads": { "eager": true },
+          "codex_bind_thread": { "eager": true },
+          "codex_unbind_thread": { "eager": true }
+        }
+      }
+    }
+  }
+  ```

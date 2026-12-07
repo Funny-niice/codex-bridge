@@ -8,6 +8,7 @@
 
 ## 核心特性
 
+- **跨电脑 SSH 透传（`v1.2.0`）**：支持 Antigravity（A 机）与 Codex 桌面端（B 机）分离部署（如通过 Tailscale 组网）。通过 `--ssh-target <user>@<tailscale-ip>`（或环境变量 `CODEX_BRIDGE_SSH_TARGET`）与内置 `dist/run.cmd`（自动探测同目录 `dist/node.exe`、`%ProgramFiles%\nodejs\node.exe` 或全局 `node`），`wait_command` 会自动附带 `ssh -o BatchMode=yes` 前缀，实现跨机后台无阻塞等待。
 - **边等边聊 + 自动唤醒（`v1.1.0`）**：
   - `codex_ask` 默认只短等 **3 秒**（简单问题秒回；长任务立刻返回 `status: "queued"` 与 `wait_command`，绝不卡死主对话）。
   - Antigravity 拿到 `wait_command` 后通过后台轻量只读 Node 进程（`node mcp-server.mjs --wait ...`，`0` 额外 Token 消耗，最高可等 10 分钟）监听 `.jsonl`，0.5 秒释放对话框让你继续正常聊天，Codex 回复完毕后自动唤醒主会话呈现结果。
@@ -67,4 +68,26 @@ git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gem
 
 - `CODEX_HOME`：自定义 Codex 数据目录（默认 `~/.codex`）。
 - `CODEX_EXE`：手动指定 `codex.exe` 路径（默认在 Windows 上自动通过 `Get-AppxPackage OpenAI.Codex` 探测）。
-- `--ssh-target <user>@<tailscale-ip>`（或环境变量 `CODEX_BRIDGE_SSH_TARGET`）：跨电脑 SSH 透传模式。当 Antigravity 与 Codex 桌面端运行在不同 Windows 电脑上时（如通过 Tailscale 组网），可在客户端 `mcp_config.json` 中通过 `ssh -o BatchMode=yes <user>@<tailscale-ip> <B机路径>\dist\run.cmd --ssh-target <user>@<tailscale-ip>` 启动远端服务，后台 `wait_command` 会自动附带 `ssh` 前缀。
+- `--ssh-target <user>@<tailscale-ip>`（或环境变量 `CODEX_BRIDGE_SSH_TARGET`）：跨电脑 SSH 透传模式。当 Antigravity 与 Codex 桌面端运行在不同 Windows 电脑上时（如通过 Tailscale 组网），可在 A 机另建一个插件目录，配置 `mcp_config.json` 示例：
+  ```json
+  {
+    "mcpServers": {
+      "codex_bridge_remote": {
+        "command": "ssh",
+        "args": [
+          "-o", "BatchMode=yes",
+          "-o", "ServerAliveInterval=30",
+          "<user>@<tailscale-ip>",
+          "<remote-path>\\dist\\run.cmd --ssh-target <user>@<tailscale-ip>"
+        ],
+        "tools": {
+          "codex_ask": { "eager": true },
+          "codex_wait": { "eager": true },
+          "codex_list_threads": { "eager": true },
+          "codex_bind_thread": { "eager": true },
+          "codex_unbind_thread": { "eager": true }
+        }
+      }
+    }
+  }
+  ```
