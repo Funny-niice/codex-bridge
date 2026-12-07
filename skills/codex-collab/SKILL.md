@@ -43,3 +43,7 @@ while Codex is thinking.
        with `timeoutSeconds: 0` or when terminal execution is unavailable.)*
 4. **Keep Codex Desktop open**: The target thread must remain open in the
    Codex Desktop app so queued messages are processed.
+5. **Unattended remote hosts**: When delegating to a remote unattended Codex
+   host, instruct it to prefer CLI/scripts, avoid Computer Use unless
+   necessary, and report any approval/decision requests in its text reply
+   instead of opening interactive popups.

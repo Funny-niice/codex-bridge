@@ -79,9 +79,9 @@ function buildWaitCommand(threadId, requestId, timeoutSeconds = 600) {
   if (sshTarget) {
     const runCmdPath = path.join(__dirname, "run.cmd");
     if (process.platform === "win32" && fs.existsSync(runCmdPath)) {
-      return `ssh -o BatchMode=yes ${sshTarget} ${runCmdPath} --wait --thread ${threadId} --request-id ${requestId} --timeout ${timeoutSeconds}`;
+      return `ssh -o BatchMode=yes ${sshTarget} ${runCmdPath} --ssh-target ${sshTarget} --wait --thread ${threadId} --request-id ${requestId} --timeout ${timeoutSeconds}`;
     }
-    return `ssh -o BatchMode=yes ${sshTarget} node "${__filename}" --wait --thread ${threadId} --request-id ${requestId} --timeout ${timeoutSeconds}`;
+    return `ssh -o BatchMode=yes ${sshTarget} node "${__filename}" --ssh-target ${sshTarget} --wait --thread ${threadId} --request-id ${requestId} --timeout ${timeoutSeconds}`;
   }
   return `node "${__filename}" --wait --thread ${threadId} --request-id ${requestId} --timeout ${timeoutSeconds}`;
 }
@@ -163,6 +163,13 @@ async function resolveCodexExe(forceRefresh = false) {
   }
 
   if (process.platform === "win32") {
+    // Prefer user-writable copy (~/.codex/bin/codex.exe) so OpenSSH sessions avoid WindowsApps spawn EPERM
+    const localCopy = path.join(getCodexHome(), "bin", "codex.exe");
+    if (fs.existsSync(localCopy)) {
+      cachedCodexExe = localCopy;
+      return localCopy;
+    }
+
     const { stdout } = await execFileAsync(
       "powershell.exe",
       [
@@ -211,7 +218,11 @@ async function enqueueMessage(threadId, requestId, message) {
       return (res.stdout || res.stderr || "").trim();
     }
     const detail = [err.stderr, err.stdout, err.message].filter(Boolean).join(" | ").trim();
-    throw new Error(`codex.exe queue failed: ${detail}`);
+    const hint =
+      err.code === "EPERM" && exe.toLowerCase().includes("windowsapps")
+        ? " (OpenSSH cannot spawn WindowsApps directly; copy codex.exe to ~/.codex/bin/codex.exe or set CODEX_EXE)"
+        : "";
+    throw new Error(`codex.exe queue failed: ${detail}${hint}`);
   }
 }
 
@@ -1113,7 +1124,9 @@ async function runWaitCli(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--wait") continue;
-    if (arg === "--thread" && i + 1 < argv.length) {
+    if (arg === "--ssh-target" && i + 1 < argv.length) {
+      i++;
+    } else if (arg === "--thread" && i + 1 < argv.length) {
       threadId = argv[++i];
     } else if (arg === "--request-id" && i + 1 < argv.length) {
       requestId = argv[++i];

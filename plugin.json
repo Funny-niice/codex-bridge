@@ -1,7 +1,7 @@
 {
   "name": "codex-bridge",
   "displayName": "Codex Desktop Bridge",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Global MCP bridge for multi-turn collaboration with live OpenAI Codex Desktop sessions per workspace without thread-store lock conflicts.",
   "repository": "https://github.com/Funny-niice/codex-bridge",
   "suggestedPrompts": [
