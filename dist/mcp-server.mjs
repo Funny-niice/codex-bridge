@@ -8,15 +8,12 @@
  */
 
 import crypto from "node:crypto";
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import os from "node:os";
+import { getCodexHome, queueCodexMessage, materializeImages, appendImagePathsToMessage, startMcpServer, toolResult } from "./shared.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
-const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,24 +21,8 @@ const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const THREADS_FILE = path.join(PLUGIN_ROOT, "threads.json");
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SUPPORTED_PROTOCOL_VERSIONS = new Set([
-  "2024-11-05",
-  "2025-03-26",
-  "2025-06-18",
-  "2025-11-25",
-]);
-const DEFAULT_PROTOCOL_VERSION = "2024-11-05";
-
-// In-memory state
-let cachedCodexExe = null;
 // Map<threadIdLower, { requestId, threadId, cwd, startedAt }>
 const pendingRequests = new Map();
-
-function getCodexHome() {
-  return process.env.CODEX_HOME
-    ? path.resolve(process.env.CODEX_HOME)
-    : path.join(os.homedir(), ".codex");
-}
 
 function normalizePathKey(p) {
   if (!p || typeof p !== "string") return "";
@@ -149,122 +130,9 @@ function findBindingForCwd(bindings, cwd) {
   return rest;
 }
 
-// ---------------------------------------------------------------------------
-// Locate OpenAI Codex Desktop executable (codex.exe)
-// ---------------------------------------------------------------------------
-
-async function resolveCodexExe(forceRefresh = false) {
-  if (process.env.CODEX_EXE) {
-    if (fs.existsSync(process.env.CODEX_EXE)) return process.env.CODEX_EXE;
-    throw new Error(`CODEX_EXE not found: ${process.env.CODEX_EXE}`);
-  }
-  if (!forceRefresh && cachedCodexExe && fs.existsSync(cachedCodexExe)) {
-    return cachedCodexExe;
-  }
-
-  if (process.platform === "win32") {
-    // Prefer user-writable copy (~/.codex/bin/codex.exe) so OpenSSH sessions avoid WindowsApps spawn EPERM
-    const localCopy = path.join(getCodexHome(), "bin", "codex.exe");
-    if (fs.existsSync(localCopy)) {
-      cachedCodexExe = localCopy;
-      return localCopy;
-    }
-
-    const { stdout } = await execFileAsync(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "(Get-AppxPackage OpenAI.Codex | Select-Object -First 1).InstallLocation",
-      ],
-      { windowsHide: true, timeout: 15000 }
-    );
-    const installLoc = stdout.trim();
-    if (!installLoc) {
-      throw new Error("Codex Desktop app package (OpenAI.Codex) was not found.");
-    }
-    const exePath = path.join(installLoc, "app", "resources", "codex.exe");
-    if (!fs.existsSync(exePath)) {
-      throw new Error(`Codex executable not found at: ${exePath}`);
-    }
-    cachedCodexExe = exePath;
-    return exePath;
-  }
-
-  // Fallback for non-Windows
-  cachedCodexExe = "codex";
-  return cachedCodexExe;
-}
-
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]);
-
-function materializeImages(images, uploadDir) {
-  if (!Array.isArray(images) || images.length === 0) return [];
-  const savedPaths = [];
-  for (const item of images.slice(0, 10)) {
-    if (!item || typeof item !== "object") continue;
-    if (typeof item.dataBase64 === "string" && item.dataBase64.trim()) {
-      const cleaned = item.dataBase64.trim().replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
-      const buf = Buffer.from(cleaned, "base64");
-      if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) {
-        throw new Error(`Image size out of range (1B..10MiB): got ${buf.length} bytes`);
-      }
-      const rawName = path.basename(String(item.name || "image.png")).replace(/[^A-Za-z0-9._-]+/g, "_");
-      const ext = path.extname(rawName).toLowerCase();
-      const safeName = ALLOWED_IMAGE_EXTS.has(ext) ? rawName : `${rawName || "image"}.png`;
-      fs.mkdirSync(uploadDir, { recursive: true });
-      const outPath = path.join(uploadDir, `${Date.now()}_${crypto.randomBytes(3).toString("hex")}_${safeName}`);
-      fs.writeFileSync(outPath, buf);
-      savedPaths.push(outPath);
-    } else if (typeof item.path === "string" && item.path.trim() && fs.existsSync(item.path.trim())) {
-      const imagePath = path.resolve(item.path.trim());
-      if (!ALLOWED_IMAGE_EXTS.has(path.extname(imagePath).toLowerCase())) {
-        throw new Error("Unsupported image file extension");
-      }
-      savedPaths.push(imagePath);
-    }
-  }
-  return savedPaths;
-}
-
-function appendImagePathsToMessage(message, imagePaths) {
-  if (!imagePaths || imagePaths.length === 0) return message;
-  const block = [
-    "[Attached image files (saved locally on this machine; inspect them directly)]",
-    ...imagePaths.map((p) => `- ${p}`),
-  ].join("\n");
-  return `${message}\n\n${block}`;
-}
-
 async function enqueueMessage(threadId, requestId, message) {
   const markedMessage = `[Antigravity request: ${requestId}]\n${message}`;
-  let exe = await resolveCodexExe(false);
-  try {
-    const res = await execFileAsync(
-      exe,
-      ["queue", "--thread", threadId, "--message", markedMessage],
-      { windowsHide: true, timeout: 30000 }
-    );
-    return (res.stdout || res.stderr || "").trim();
-  } catch (err) {
-    if (err.code === "ENOENT") {
-      exe = await resolveCodexExe(true);
-      const res = await execFileAsync(
-        exe,
-        ["queue", "--thread", threadId, "--message", markedMessage],
-        { windowsHide: true, timeout: 30000 }
-      );
-      return (res.stdout || res.stderr || "").trim();
-    }
-    const detail = [err.stderr, err.stdout, err.message].filter(Boolean).join(" | ").trim();
-    const hint =
-      err.code === "EPERM" && exe.toLowerCase().includes("windowsapps")
-        ? " (OpenSSH cannot spawn WindowsApps directly; copy codex.exe to ~/.codex/bin/codex.exe or set CODEX_EXE)"
-        : "";
-    throw new Error(`codex.exe queue failed: ${detail}${hint}`);
-  }
+  return queueCodexMessage(threadId, markedMessage);
 }
 
 // ---------------------------------------------------------------------------
@@ -1006,174 +874,6 @@ async function handleToolCall(name, args = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// JSON-RPC 2.0 MCP Stdio Transport (supports both NDJSON and Content-Length)
-// ---------------------------------------------------------------------------
-
-let transportMode = "ndjson"; // switches to "lsp" if client sends Content-Length headers
-
-function sendMessage(obj) {
-  const json = JSON.stringify(obj);
-  if (transportMode === "lsp") {
-    const byteLen = Buffer.byteLength(json, "utf8");
-    process.stdout.write(`Content-Length: ${byteLen}\r\n\r\n${json}`);
-  } else {
-    process.stdout.write(`${json}\n`);
-  }
-}
-
-async function handleRpc(msg) {
-  if (!msg || typeof msg !== "object") return;
-  const { id, method, params } = msg;
-
-  // Notifications have no id
-  if (method === "notifications/initialized" || method === "notifications/cancelled") {
-    return;
-  }
-
-  try {
-    if (method === "initialize") {
-      const requested = typeof params?.protocolVersion === "string" ? params.protocolVersion.trim() : "";
-      const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requested)
-        ? requested
-        : DEFAULT_PROTOCOL_VERSION;
-      sendMessage({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion,
-          capabilities: {
-            tools: { listChanged: false },
-          },
-          serverInfo: {
-            name: "codex-bridge",
-            version: "1.2.0",
-          },
-        },
-      });
-      return;
-    }
-
-    if (method === "ping") {
-      sendMessage({ jsonrpc: "2.0", id, result: {} });
-      return;
-    }
-
-    if (method === "tools/list") {
-      sendMessage({
-        jsonrpc: "2.0",
-        id,
-        result: { tools: TOOLS },
-      });
-      return;
-    }
-
-    if (method === "tools/call") {
-      const toolName = params?.name;
-      const toolArgs = params?.arguments || {};
-      try {
-        const result = await handleToolCall(toolName, toolArgs);
-        sendMessage({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-            isError: false,
-          },
-        });
-      } catch (toolErr) {
-        sendMessage({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ status: "error", error: toolErr.message }, null, 2),
-              },
-            ],
-            isError: true,
-          },
-        });
-      }
-      return;
-    }
-
-    if (id !== undefined) {
-      sendMessage({
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32601, message: `Method not found: ${method}` },
-      });
-    }
-  } catch (err) {
-    if (id !== undefined) {
-      sendMessage({
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32603, message: err.message || "Internal error" },
-      });
-    }
-  }
-}
-
-let inBuf = Buffer.alloc(0);
-
-function drainBuffer() {
-  while (inBuf.length > 0) {
-    // Trim leading CR/LF whitespace
-    let skip = 0;
-    while (skip < inBuf.length && (inBuf[skip] === 0x0d || inBuf[skip] === 0x0a)) {
-      skip++;
-    }
-    if (skip > 0) {
-      inBuf = inBuf.subarray(skip);
-      if (inBuf.length === 0) break;
-    }
-
-    // Check Content-Length header framing
-    const probe = inBuf.subarray(0, Math.min(32, inBuf.length)).toString("ascii").toLowerCase();
-    if (probe.startsWith("content-length:") || probe.startsWith("content-type:")) {
-      transportMode = "lsp";
-      const sepIdx = inBuf.indexOf("\r\n\r\n");
-      const sepLen = sepIdx !== -1 ? 4 : 2;
-      const headerEnd = sepIdx !== -1 ? sepIdx : inBuf.indexOf("\n\n");
-      if (headerEnd === -1) break;
-
-      const headerStr = inBuf.subarray(0, headerEnd).toString("ascii");
-      const m = headerStr.match(/content-length:\s*(\d+)/i);
-      if (!m) {
-        inBuf = inBuf.subarray(headerEnd + sepLen);
-        continue;
-      }
-      const bodyLen = parseInt(m[1], 10);
-      const totalNeeded = headerEnd + sepLen + bodyLen;
-      if (inBuf.length < totalNeeded) break;
-
-      const bodyStr = inBuf.subarray(headerEnd + sepLen, totalNeeded).toString("utf8");
-      inBuf = inBuf.subarray(totalNeeded);
-      try {
-        handleRpc(JSON.parse(bodyStr));
-      } catch (e) {
-        process.stderr.write(`[codex-bridge] invalid JSON body: ${e.message}\n`);
-      }
-      continue;
-    }
-
-    // Otherwise newline-delimited JSON
-    const nlIdx = inBuf.indexOf(0x0a);
-    if (nlIdx === -1) break;
-    const lineStr = inBuf.subarray(0, nlIdx).toString("utf8").trim();
-    inBuf = inBuf.subarray(nlIdx + 1);
-    if (!lineStr) continue;
-    try {
-      handleRpc(JSON.parse(lineStr));
-    } catch (e) {
-      process.stderr.write(`[codex-bridge] invalid JSON line: ${e.message}\n`);
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Standalone CLI `--wait` mode (for non-blocking Antigravity background tasks)
 // ---------------------------------------------------------------------------
 
@@ -1220,12 +920,5 @@ if (process.argv.includes("--wait")) {
     process.exit(2);
   });
 } else {
-  process.stdin.on("data", (chunk) => {
-    inBuf = inBuf.length > 0 ? Buffer.concat([inBuf, chunk]) : chunk;
-    drainBuffer();
-  });
-
-  process.stdin.on("end", () => {
-    process.exit(0);
-  });
+  startMcpServer("codex-bridge", TOOLS, async (name, args) => toolResult(await handleToolCall(name, args)));
 }

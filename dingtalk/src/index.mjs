@@ -1,3 +1,4 @@
+import { appendImagePathsToMessage } from "../../dist/shared.mjs";
 import { DWClient, TOPIC_ROBOT } from "dingtalk-stream";
 import fs from "node:fs";
 import os from "node:os";
@@ -385,11 +386,6 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
         imagePaths.push(await downloadDingTalkImage(code, ctx.robotCode));
       }
     }
-    const appendImages = (msg) => {
-      if (imagePaths.length === 0) return msg;
-      const base = msg || "请查看并分析这些图片";
-      return `${base}\n\n[Attached image files (saved locally on this machine; inspect them directly)]\n${imagePaths.map((p) => `- ${p}`).join("\n")}`;
-    };
     if (cmd.kind === "help") {
       await replyMessage(ctx, "帮助", HELP_TEXT);
       return;
@@ -451,7 +447,7 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       );
       const result = await askAntigravity(AGY_BRIDGE_MCP, {
         targetSelector,
-        message: appendImages(cmd.message),
+        message: appendImagePathsToMessage(cmd.message, imagePaths),
         maxWaitSeconds: MAX_WAIT_SECONDS,
       });
       if (result?.sessionId && !cmd.selector) {
@@ -477,7 +473,7 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     );
     const result = await askCodex(CODEX_BRIDGE_MCP, {
       targetSelector,
-      message: appendImages(cmd.message),
+      message: appendImagePathsToMessage(cmd.message, imagePaths),
       maxWaitSeconds: MAX_WAIT_SECONDS,
     });
     if (result?.thread_id && !cmd.selector) {

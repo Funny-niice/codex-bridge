@@ -1,10 +1,10 @@
-import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const DEFAULT_PROTOCOL_VERSION = "2024-11-05";
+import { queueCodexMessage, materializeImages, appendImagePathsToMessage, startMcpServer } from "./shared.mjs";
+
 const BUSY_TTL_MS = 10 * 60 * 1000;
 
 function getBridgeRoot() {
@@ -221,78 +221,6 @@ async function waitForReply(sessionId, requestId, timeoutSeconds) {
 function clampTimeout(val, fallback = 120) {
   if (typeof val !== "number" || Number.isNaN(val)) return fallback;
   return Math.max(0, Math.min(300, Math.floor(val)));
-}
-
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]);
-
-function materializeImages(images, uploadDir) {
-  if (!Array.isArray(images) || images.length === 0) return [];
-  const savedPaths = [];
-  for (const item of images.slice(0, 10)) {
-    if (!item || typeof item !== "object") continue;
-    if (typeof item.dataBase64 === "string" && item.dataBase64.trim()) {
-      const cleaned = item.dataBase64.trim().replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
-      const buf = Buffer.from(cleaned, "base64");
-      if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) {
-        throw new Error(`Image size out of range (1B..10MiB): got ${buf.length} bytes`);
-      }
-      const rawName = path.basename(String(item.name || "image.png")).replace(/[^A-Za-z0-9._-]+/g, "_");
-      const ext = path.extname(rawName).toLowerCase();
-      const safeName = ALLOWED_IMAGE_EXTS.has(ext) ? rawName : `${rawName || "image"}.png`;
-      ensureDir(uploadDir);
-      const outPath = path.join(uploadDir, `${Date.now()}_${crypto.randomBytes(3).toString("hex")}_${safeName}`);
-      fs.writeFileSync(outPath, buf);
-      savedPaths.push(outPath);
-    } else if (typeof item.path === "string" && item.path.trim() && fs.existsSync(item.path.trim())) {
-      const imagePath = path.resolve(item.path.trim());
-      if (!ALLOWED_IMAGE_EXTS.has(path.extname(imagePath).toLowerCase())) {
-        throw new Error("Unsupported image file extension");
-      }
-      savedPaths.push(imagePath);
-    }
-  }
-  return savedPaths;
-}
-
-function appendImagePathsToMessage(message, imagePaths) {
-  if (!imagePaths || imagePaths.length === 0) return message;
-  const block = [
-    "[Attached image files (saved locally on this machine; inspect them directly)]",
-    ...imagePaths.map((p) => `- ${p}`),
-  ].join("\n");
-  return `${message}\n\n${block}`;
-}
-
-function resolveCodexExe() {
-  const envExe = process.env.CODEX_EXE?.trim();
-  if (envExe) {
-    if (fs.existsSync(envExe)) return envExe;
-    throw new Error(`CODEX_EXE not found: ${envExe}`);
-  }
-  if (process.platform === "win32") {
-    const codexHome = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), ".codex");
-    const localCopy = path.join(codexHome, "bin", "codex.exe");
-    if (fs.existsSync(localCopy)) return localCopy;
-    try {
-      const psOut = execFileSync(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-Command",
-          "(Get-AppxPackage OpenAI.Codex | Select-Object -First 1).InstallLocation",
-        ],
-        { windowsHide: true, timeout: 8000, encoding: "utf8" }
-      ).trim();
-      if (psOut) {
-        const candidate = path.join(psOut, "app", "resources", "codex.exe");
-        if (fs.existsSync(candidate)) return candidate;
-      }
-    } catch {
-      // ignore fallback discovery failure
-    }
-  }
-  return "codex";
 }
 
 function callbackPath(sessionId, requestId) {
@@ -525,7 +453,7 @@ function readReplyContent(flags) {
   return null;
 }
 
-function runReplyMode(flags) {
+async function runReplyMode(flags) {
   const sessionId = String(flags.session || process.env.ANTIGRAVITY_CONVERSATION_ID || "").trim();
   const requestId = String(flags.request || "").trim();
   if (!sessionId || !requestId) {
@@ -557,17 +485,7 @@ function runReplyMode(flags) {
   if (cb?.threadId) {
     const markedReply = `[Antigravity reply | session: ${cb.label || sessionId} | request: ${requestId}]\n${reply}`;
     try {
-      const exe = resolveCodexExe();
-      const isJs = /\.m?js$/i.test(exe);
-      const cmd = isJs ? process.execPath : exe;
-      const cmdArgs = isJs
-        ? [exe, "queue", "--thread", cb.threadId, "--message", markedReply]
-        : ["queue", "--thread", cb.threadId, "--message", markedReply];
-      const out = execFileSync(cmd, cmdArgs, {
-        windowsHide: true,
-        timeout: 30000,
-        encoding: "utf8",
-      });
+      const out = await queueCodexMessage(cb.threadId, markedReply);
       callbackResult = {
         ok: true,
         threadId: cb.threadId,
@@ -809,158 +727,11 @@ async function handleToolCall(name, args = {}) {
   };
 }
 
-function startMcpServer() {
-  let framingMode = null; // "lsp" | "ndjson"
-  let inBuf = Buffer.alloc(0);
-
-  const sendMessage = (msg) => {
-    const json = JSON.stringify(msg);
-    if (framingMode === "lsp") {
-      const body = Buffer.from(json, "utf8");
-      const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, "ascii");
-      process.stdout.write(Buffer.concat([header, body]));
-    } else {
-      process.stdout.write(json + "\n");
-    }
-  };
-
-  const handleRequest = async (req) => {
-    if (!req || typeof req !== "object") return;
-    const { id, method, params } = req;
-    const hasId = id !== undefined && id !== null;
-
-    if (method === "notifications/initialized" || method === "initialized") {
-      return;
-    }
-
-    try {
-      if (method === "initialize") {
-        const requested = typeof params?.protocolVersion === "string" ? params.protocolVersion.trim() : "";
-        const protocolVersion = requested || DEFAULT_PROTOCOL_VERSION;
-        if (hasId) {
-          sendMessage({
-            jsonrpc: "2.0",
-            id,
-            result: {
-              protocolVersion,
-              capabilities: { tools: { listChanged: false } },
-              serverInfo: { name: "agy-bridge", version: "1.0.0" },
-            },
-          });
-        }
-        return;
-      }
-
-      if (method === "ping") {
-        if (hasId) sendMessage({ jsonrpc: "2.0", id, result: {} });
-        return;
-      }
-
-      if (method === "tools/list") {
-        if (hasId) sendMessage({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
-        return;
-      }
-
-      if (method === "tools/call") {
-        const result = await handleToolCall(params?.name, params?.arguments || {});
-        if (hasId) sendMessage({ jsonrpc: "2.0", id, result });
-        return;
-      }
-
-      if (hasId) {
-        sendMessage({
-          jsonrpc: "2.0",
-          id,
-          error: { code: -32601, message: `Method not found: ${method}` },
-        });
-      }
-    } catch (err) {
-      if (hasId) {
-        sendMessage({
-          jsonrpc: "2.0",
-          id,
-          error: { code: -32603, message: err?.message || String(err) },
-        });
-      }
-    }
-  };
-
-  const drainBuffer = () => {
-    while (inBuf.length > 0) {
-      if (framingMode === null) {
-        const preview = inBuf.slice(0, Math.min(inBuf.length, 64)).toString("ascii");
-        if (/^Content-Length:/i.test(preview)) {
-          framingMode = "lsp";
-        } else if (preview.trimStart().startsWith("{")) {
-          framingMode = "ndjson";
-        } else if (inBuf.includes(10)) {
-          framingMode = "ndjson";
-        } else {
-          return;
-        }
-      }
-
-      if (framingMode === "lsp") {
-        const sepIdx = inBuf.indexOf("\r\n\r\n");
-        const lfIdx = inBuf.indexOf("\n\n");
-        let headerEnd = -1;
-        let sepLen = 0;
-        if (sepIdx !== -1 && (lfIdx === -1 || sepIdx < lfIdx)) {
-          headerEnd = sepIdx;
-          sepLen = 4;
-        } else if (lfIdx !== -1) {
-          headerEnd = lfIdx;
-          sepLen = 2;
-        }
-        if (headerEnd === -1) return;
-
-        const headerStr = inBuf.slice(0, headerEnd).toString("ascii");
-        const match = /Content-Length:\s*(\d+)/i.exec(headerStr);
-        if (!match) {
-          inBuf = inBuf.slice(headerEnd + sepLen);
-          continue;
-        }
-        const length = Number.parseInt(match[1], 10);
-        const totalNeed = headerEnd + sepLen + length;
-        if (inBuf.length < totalNeed) return;
-
-        const bodyStr = inBuf.slice(headerEnd + sepLen, totalNeed).toString("utf8");
-        inBuf = inBuf.slice(totalNeed);
-        try {
-          handleRequest(JSON.parse(bodyStr));
-        } catch {
-          // ignore malformed JSON
-        }
-      } else {
-        const nlIdx = inBuf.indexOf(10);
-        if (nlIdx === -1) return;
-        const line = inBuf.slice(0, nlIdx).toString("utf8").trim();
-        inBuf = inBuf.slice(nlIdx + 1);
-        if (!line) continue;
-        try {
-          handleRequest(JSON.parse(line));
-        } catch {
-          // ignore malformed JSON
-        }
-      }
-    }
-  };
-
-  process.stdin.on("data", (chunk) => {
-    inBuf = inBuf.length > 0 ? Buffer.concat([inBuf, chunk]) : chunk;
-    drainBuffer();
-  });
-
-  process.stdin.on("end", () => {
-    process.exit(0);
-  });
-}
-
 const flags = parseCliArgs(process.argv.slice(2));
 if (flags.listen) {
   runListenMode(flags);
 } else if (flags.reply) {
-  runReplyMode(flags);
+  await runReplyMode(flags);
 } else {
-  startMcpServer();
+  startMcpServer("agy-bridge", TOOLS, handleToolCall);
 }
