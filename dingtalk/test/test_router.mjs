@@ -111,8 +111,12 @@ test("resolveCodexSelector matches bindings and discoveredSessions by short name
   assert.equal(resolveCodexSelector(sample, "missing"), "");
 });
 
-test("callMcpTool parses codex_list_threads bindings object and discoveredSessions", async () => {
-  const res = await callMcpTool(CODEX_MCP, "codex_list_threads", { limit: 3 }, 15000);
+test("callMcpTool parses codex_list_threads bindings object and discoveredSessions", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "dt-codex-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const res = await callMcpTool(CODEX_MCP, "codex_list_threads", { limit: 3 }, 15000, {
+    env: { CODEX_HOME: home },
+  });
   assert.equal(typeof res.bindings, "object");
   assert.ok(!Array.isArray(res.bindings));
   assert.ok(Array.isArray(res.discoveredSessions));
