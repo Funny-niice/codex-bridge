@@ -28,7 +28,8 @@ function Invoke-Ssh([string]$Command) {
     $err = $p.StandardError.ReadToEnd()
     $p.WaitForExit()
     if ($p.ExitCode -ne 0) { throw "ssh $Target failed ($($p.ExitCode)): $($err.Trim())" }
-    return $out.Trim()
+    # Windows sshd runs commands via cmd /c, which leaks the outer quote into echo output (e.g. C:\Users\x").
+    return $out.Trim().TrimEnd('"').Trim()
 }
 
 function Get-SectionMatch([string]$Text, [string]$Key) {
