@@ -11,4 +11,5 @@ Thumbs.db
 
 # Optional DingTalk Stream gateway local secrets & dependencies
 dingtalk/.env
+dingtalk/.state.json
 dingtalk/node_modules/

@@ -19,6 +19,7 @@ test("parseCommand routes /help, /list, /agy, /codex and default target", () => 
     target: "agy",
     selector: "main-test",
     message: "检查一下日志",
+    updateRoute: true,
   });
 
   assert.deepEqual(parseCommand("/agy 帮我总结当前改动"), {
@@ -26,6 +27,7 @@ test("parseCommand routes /help, /list, /agy, /codex and default target", () => 
     target: "agy",
     selector: "",
     message: "帮我总结当前改动",
+    updateRoute: true,
   });
 
   assert.deepEqual(parseCommand("/codex @01a25516-c7f0-7fd1-84b7-f2b13426a53a 看看测试"), {
@@ -33,20 +35,43 @@ test("parseCommand routes /help, /list, /agy, /codex and default target", () => 
     target: "codex",
     selector: "01a25516-c7f0-7fd1-84b7-f2b13426a53a",
     message: "看看测试",
+    updateRoute: true,
   });
 
-  assert.deepEqual(parseCommand("直接提问", { defaultTarget: "codex" }), {
+  assert.deepEqual(parseCommand("直接提问", { target: "codex", selector: "uuid-1" }), {
     kind: "ask",
     target: "codex",
-    selector: "",
+    selector: "uuid-1",
     message: "直接提问",
+    updateRoute: false,
   });
 
-  assert.deepEqual(parseCommand("直接提问", { defaultTarget: "agy" }), {
+  assert.deepEqual(parseCommand("直接提问", { target: "agy", selector: "rxjh-guaji" }), {
     kind: "ask",
     target: "agy",
-    selector: "",
+    selector: "rxjh-guaji",
     message: "直接提问",
+    updateRoute: false,
+  });
+
+  assert.deepEqual(parseCommand("/agy #rxjh-guaji"), {
+    kind: "switch",
+    target: "agy",
+    selector: "rxjh-guaji",
+  });
+
+  assert.deepEqual(parseCommand("/codex", { target: "agy", selector: "rxjh-guaji" }), {
+    kind: "switch",
+    target: "codex",
+    selector: "",
+  });
+
+  assert.deepEqual(parseCommand("/agy 继续", { target: "agy", selector: "rxjh-guaji" }), {
+    kind: "ask",
+    target: "agy",
+    selector: "rxjh-guaji",
+    message: "继续",
+    updateRoute: true,
   });
 });
 
@@ -107,5 +132,6 @@ test("extractMessageText and #target selector support richText and audio message
     target: "agy",
     selector: "rxjh-guaji",
     message: "汇总下今天更新了什么",
+    updateRoute: true,
   });
 });

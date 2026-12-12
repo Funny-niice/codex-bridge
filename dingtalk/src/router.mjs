@@ -23,9 +23,11 @@ export function extractMessageText(data) {
 
 /**
  * Parse incoming DingTalk message text into a structured routing command.
+ * Keeps sticky activeRoute ({ target, selector }) until explicitly switched.
  */
-export function parseCommand(rawText, defaults = {}) {
-  const defaultTarget = defaults.defaultTarget === "agy" ? "agy" : "codex";
+export function parseCommand(rawText, activeRoute = {}) {
+  const activeTarget = activeRoute?.target === "agy" ? "agy" : "codex";
+  const activeSelector = typeof activeRoute?.selector === "string" ? activeRoute.selector : "";
   const text = String(rawText ?? "").trim();
   if (!text) {
     return { kind: "help" };
@@ -41,37 +43,42 @@ export function parseCommand(rawText, defaults = {}) {
 
   const agyMatch = /^\/agy(?:\s+([\s\S]*))?$/i.exec(text);
   if (agyMatch) {
-    return parseTargetBody("agy", agyMatch[1] || "");
+    return parseTargetBody("agy", agyMatch[1] || "", activeTarget, activeSelector);
   }
 
   const codexMatch = /^\/codex(?:\s+([\s\S]*))?$/i.exec(text);
   if (codexMatch) {
-    return parseTargetBody("codex", codexMatch[1] || "");
+    return parseTargetBody("codex", codexMatch[1] || "", activeTarget, activeSelector);
   }
 
   return {
     kind: "ask",
-    target: defaultTarget,
-    selector: "",
+    target: activeTarget,
+    selector: activeSelector,
     message: text,
+    updateRoute: false,
   };
 }
 
-function parseTargetBody(target, body) {
+function parseTargetBody(target, body, activeTarget, activeSelector) {
   const trimmed = body.trim();
+  const inheritedSelector = activeTarget === target ? activeSelector : "";
   if (!trimmed) {
-    return { kind: "ask", target, selector: "", message: "" };
+    return { kind: "switch", target, selector: inheritedSelector };
   }
   if (trimmed.startsWith("@") || trimmed.startsWith("#")) {
     const spaceIdx = trimmed.search(/\s/);
     if (spaceIdx === -1) {
-      return { kind: "ask", target, selector: trimmed.slice(1), message: "" };
+      return { kind: "switch", target, selector: trimmed.slice(1).trim() };
     }
     const selector = trimmed.slice(1, spaceIdx).trim();
     const message = trimmed.slice(spaceIdx + 1).trim();
-    return { kind: "ask", target, selector, message };
+    if (!message) {
+      return { kind: "switch", target, selector };
+    }
+    return { kind: "ask", target, selector, message, updateRoute: true };
   }
-  return { kind: "ask", target, selector: "", message: trimmed };
+  return { kind: "ask", target, selector: inheritedSelector, message: trimmed, updateRoute: true };
 }
 
 /**

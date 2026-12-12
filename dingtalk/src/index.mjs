@@ -59,14 +59,47 @@ if (!CLIENT_ID || !CLIENT_SECRET) {
   process.exit(1);
 }
 
+const STATE_FILE = path.join(ROOT, ".state.json");
+
+function loadChatRoutes() {
+  try {
+    if (!fs.existsSync(STATE_FILE)) return {};
+    const raw = fs.readFileSync(STATE_FILE, "utf8").trim();
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveChatRoute(chatKey, target, selector) {
+  const routes = loadChatRoutes();
+  routes[chatKey] = {
+    target,
+    selector: selector || "",
+    updatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(STATE_FILE, JSON.stringify(routes, null, 2) + "\n", "utf8");
+}
+
+function getActiveRoute(chatKey) {
+  const routes = loadChatRoutes();
+  const saved = routes[chatKey];
+  if (saved && (saved.target === "agy" || saved.target === "codex")) {
+    return { target: saved.target, selector: saved.selector || "" };
+  }
+  return {
+    target: DEFAULT_TARGET === "agy" ? "agy" : "codex",
+    selector: DEFAULT_TARGET === "agy" ? DEFAULT_AGY_TARGET : DEFAULT_CODEX_THREAD,
+  };
+}
+
 const HELP_TEXT = [
   "### 钉钉 AI 桥接指令",
-  "- `/list` 或 `/status`：查看在线 Antigravity 会话与 Codex 线程",
-  "- `/codex <问题>`：向默认 Codex 会话提问",
-  "- `/codex #<项目或ID> <问题>`（或 `@`）：向指定 Codex 会话提问",
-  "- `/agy <问题>`：向在线 Antigravity 活窗口提问（需先开启 `/agy-inbox`）",
-  "- `/agy #<标签或ID> <问题>`（或 `@`）：向指定 Antigravity 窗口提问",
-  `- 直接发消息（无前缀）：默认转发给 \`${DEFAULT_TARGET}\``,
+  "- `/list` 或 `/status`：查看当前锁定目标、在线 Antigravity 会话与 Codex 线程",
+  "- `/codex [#项目或ID]`：切换到 Codex（可带问题，切换后直接发消息即可持续对话）",
+  "- `/agy [#标签或ID]`：切换到 Antigravity 活窗口（可带问题，需先开启 `/agy-inbox`）",
+  "- 直接发消息（无前缀）：继续与当前锁定的 Agent 和会话对话",
 ].join("\n");
 
 async function replyWebhook(webhookUrl, title, markdownText) {
@@ -91,8 +124,12 @@ async function replyWebhook(webhookUrl, title, markdownText) {
   }
 }
 
-async function formatListSummary() {
-  const lines = ["### 当前可用会话"];
+async function formatListSummary(activeRoute) {
+  const targetName = activeRoute?.target === "agy" ? "Antigravity (/agy)" : "Codex Desktop (/codex)";
+  const lines = [
+    "### 当前可用会话",
+    `- **当前锁定目标**: \`${targetName}\` (\`${activeRoute?.selector || "默认/自动"}\`)`,
+  ];
 
   try {
     const agy = await callMcpTool(AGY_BRIDGE_MCP, "agy_list_sessions", {}, 15000);
@@ -184,6 +221,7 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
   const msgtype = data?.msgtype || "unknown";
   const senderStaffId = data?.senderStaffId || "";
   const senderNick = data?.senderNick || "";
+  const chatKey = data?.conversationId || senderStaffId || "default";
   const webhook = data?.sessionWebhook || "";
 
   console.log(
@@ -195,7 +233,8 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     return;
   }
 
-  const cmd = parseCommand(rawText, { defaultTarget: DEFAULT_TARGET });
+  const activeRoute = getActiveRoute(chatKey);
+  const cmd = parseCommand(rawText, activeRoute);
 
   try {
     if (cmd.kind === "help") {
@@ -204,14 +243,24 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     }
 
     if (cmd.kind === "list") {
-      const summary = await formatListSummary();
+      const summary = await formatListSummary(activeRoute);
       await replyWebhook(webhook, "会话列表", summary);
       return;
     }
 
-    if (!cmd.message) {
-      await replyWebhook(webhook, "提示", "请输入具体问题，例如 `/codex 帮我看看` 或 `/agy 帮我看看`。");
+    if (cmd.kind === "switch") {
+      saveChatRoute(chatKey, cmd.target, cmd.selector);
+      const name = cmd.target === "agy" ? "Antigravity" : "Codex Desktop";
+      await replyWebhook(
+        webhook,
+        "已切换会话",
+        `✅ 已锁定当前对话目标为 **${name}** (\`${cmd.selector || "默认/自动"}\`)，后续直接发消息即可持续对话。`
+      );
       return;
+    }
+
+    if (cmd.updateRoute) {
+      saveChatRoute(chatKey, cmd.target, cmd.selector);
     }
 
     if (cmd.target === "agy") {
@@ -225,6 +274,9 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
         targetSelector,
         message: cmd.message,
       });
+      if (result?.sessionId && !cmd.selector) {
+        saveChatRoute(chatKey, "agy", result.sessionId);
+      }
       if (result?.status === "completed") {
         await replyWebhook(webhook, "Antigravity 回复", result.reply || "（空回复）");
       } else {
@@ -247,6 +299,9 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       targetSelector,
       message: cmd.message,
     });
+    if (result?.thread_id && !cmd.selector) {
+      saveChatRoute(chatKey, "codex", result.thread_id);
+    }
     if (result?.status === "completed") {
       await replyWebhook(webhook, "Codex 回复", result.reply || "（空回复）");
     } else {
