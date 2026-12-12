@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { callMcpTool, extractMessageText, parseCommand, resolveCodexSelector } from "../src/router.mjs";
+import { buildIndexedList, callMcpTool, extractMessageText, parseCommand, resolveCodexSelector } from "../src/router.mjs";
 
 const AGY_MCP = fileURLToPath(new URL("../../dist/agy-mcp-server.mjs", import.meta.url));
 const CODEX_MCP = fileURLToPath(new URL("../../dist/mcp-server.mjs", import.meta.url));
@@ -134,4 +134,25 @@ test("extractMessageText and #target selector support richText and audio message
     message: "汇总下今天更新了什么",
     updateRoute: true,
   });
+
+  assert.deepEqual(parseCommand("/use 2"), { kind: "use", index: 2, message: "" });
+  assert.deepEqual(parseCommand("/use 3 帮我看看"), { kind: "use", index: 3, message: "帮我看看" });
+});
+
+test("buildIndexedList numbers sessions and deduplicates Codex bindings from recent", () => {
+  const agy = {
+    sessions: [{ sessionId: "agy-1", label: "rxjh-guaji", cwd: "d:\\rxjh", effectiveStatus: "listening" }],
+  };
+  const codex = {
+    bindings: { "D:\\CodexProject\\fanli": { threadId: "t-fanli", label: "fanli" } },
+    discoveredSessions: [
+      { threadId: "t-fanli", threadName: "dup", cwd: "D:\\CodexProject\\fanli" },
+      { threadId: "t-other", threadName: "新任务", cwd: "D:\\CodexProject\\other" },
+    ],
+  };
+  const { items } = buildIndexedList(agy, codex);
+  assert.equal(items.length, 3);
+  assert.deepEqual(items[0], { index: 1, target: "agy", selector: "agy-1", display: "rxjh-guaji" });
+  assert.deepEqual(items[1], { index: 2, target: "codex", selector: "t-fanli", display: "fanli (fanli)" });
+  assert.deepEqual(items[2], { index: 3, target: "codex", selector: "t-other", display: "新任务" });
 });

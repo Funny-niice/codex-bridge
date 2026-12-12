@@ -41,6 +41,15 @@ export function parseCommand(rawText, activeRoute = {}) {
     return { kind: "list" };
   }
 
+  const useMatch = /^\/use\s+(\d+)(?:\s+([\s\S]*))?$/i.exec(text);
+  if (useMatch) {
+    return {
+      kind: "use",
+      index: Number.parseInt(useMatch[1], 10),
+      message: (useMatch[2] || "").trim(),
+    };
+  }
+
   const agyMatch = /^\/agy(?:\s+([\s\S]*))?$/i.exec(text);
   if (agyMatch) {
     return parseTargetBody("agy", agyMatch[1] || "", activeTarget, activeSelector);
@@ -58,6 +67,53 @@ export function parseCommand(rawText, activeRoute = {}) {
     message: text,
     updateRoute: false,
   };
+}
+
+/**
+ * Build a numbered, deduplicated session list from agy_list_sessions and codex_list_threads.
+ */
+export function buildIndexedList(agyResult, codexResult) {
+  const items = [];
+  const agyLines = [];
+  const codexBoundLines = [];
+  const codexRecentLines = [];
+  let nextIdx = 1;
+
+  const agySessions = Array.isArray(agyResult?.sessions) ? agyResult.sessions : [];
+  for (const s of agySessions.slice(0, 8)) {
+    const idx = nextIdx++;
+    const display = s.label || s.sessionId;
+    items.push({ index: idx, target: "agy", selector: s.sessionId, display });
+    agyLines.push(
+      `- **[${idx}]** \`${s.effectiveStatus}\` | \`${s.label || "-"}\` | \`${s.cwd || "-"}\``
+    );
+  }
+
+  const seenThreads = new Set();
+  const bindingEntries = Object.entries(codexResult?.bindings || {});
+  for (const [cwd, info] of bindingEntries.slice(0, 8)) {
+    const threadId = info?.threadId || "";
+    if (!threadId) continue;
+    seenThreads.add(threadId);
+    const idx = nextIdx++;
+    const shortName = path.win32.basename(cwd) || cwd;
+    const display = info?.label ? `${shortName} (${info.label})` : shortName;
+    items.push({ index: idx, target: "codex", selector: threadId, display });
+    codexBoundLines.push(`- **[${idx}]** \`${shortName}\` (${info?.label || "-"}) -> \`${threadId}\``);
+  }
+
+  const discovered = Array.isArray(codexResult?.discoveredSessions) ? codexResult.discoveredSessions : [];
+  for (const d of discovered) {
+    if (codexRecentLines.length >= 5) break;
+    if (!d?.threadId || seenThreads.has(d.threadId)) continue;
+    seenThreads.add(d.threadId);
+    const idx = nextIdx++;
+    const name = d.threadName || path.win32.basename(d.cwd || "") || d.threadId;
+    items.push({ index: idx, target: "codex", selector: d.threadId, display: name });
+    codexRecentLines.push(`- **[${idx}]** \`${name}\` | \`${d.cwd || "-"}\` -> \`${d.threadId}\``);
+  }
+
+  return { items, agyLines, codexBoundLines, codexRecentLines };
 }
 
 function parseTargetBody(target, body, activeTarget, activeSelector) {

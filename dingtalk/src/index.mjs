@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { askAntigravity, askCodex, callMcpTool, extractMessageText, parseCommand } from "./router.mjs";
+import { askAntigravity, askCodex, buildIndexedList, callMcpTool, extractMessageText, parseCommand } from "./router.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -74,12 +74,30 @@ function loadChatRoutes() {
 
 function saveChatRoute(chatKey, target, selector) {
   const routes = loadChatRoutes();
+  const prev = routes[chatKey] || {};
   routes[chatKey] = {
+    ...prev,
     target,
     selector: selector || "",
     updatedAt: new Date().toISOString(),
   };
   fs.writeFileSync(STATE_FILE, JSON.stringify(routes, null, 2) + "\n", "utf8");
+}
+
+function saveLastList(chatKey, items) {
+  const routes = loadChatRoutes();
+  const prev = routes[chatKey] || {};
+  routes[chatKey] = {
+    ...prev,
+    lastList: items,
+    listUpdatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(STATE_FILE, JSON.stringify(routes, null, 2) + "\n", "utf8");
+}
+
+function getLastList(chatKey) {
+  const routes = loadChatRoutes();
+  return Array.isArray(routes[chatKey]?.lastList) ? routes[chatKey].lastList : [];
 }
 
 function getActiveRoute(chatKey) {
@@ -96,7 +114,8 @@ function getActiveRoute(chatKey) {
 
 const HELP_TEXT = [
   "### 钉钉 AI 桥接指令",
-  "- `/list` 或 `/status`：查看当前锁定目标、在线 Antigravity 会话与 Codex 线程",
+  "- `/list` 或 `/status`：查看编号会话列表与当前锁定目标",
+  "- `/use <编号> [问题]`：按 `/list` 编号快速切换（如 `/use 1` 或 `/use 2 你好`）",
   "- `/codex [#项目或ID]`：切换到 Codex（可带问题，切换后直接发消息即可持续对话）",
   "- `/agy [#标签或ID]`：切换到 Antigravity 活窗口（可带问题，需先开启 `/agy-inbox`）",
   "- 直接发消息（无前缀）：继续与当前锁定的 Agent 和会话对话",
@@ -131,51 +150,52 @@ async function formatListSummary(activeRoute) {
     `- **当前锁定目标**: \`${targetName}\` (\`${activeRoute?.selector || "默认/自动"}\`)`,
   ];
 
+  let agyRes = null;
+  let agyErr = "";
   try {
-    const agy = await callMcpTool(AGY_BRIDGE_MCP, "agy_list_sessions", {}, 15000);
-    const sessions = agy?.sessions || [];
-    lines.push("", "**Antigravity (`/agy`)**:");
-    if (sessions.length === 0) {
-      lines.push("- （暂无，请先在 Antigravity 窗口运行 `/agy-inbox`）");
-    } else {
-      for (const s of sessions.slice(0, 8)) {
-        lines.push(
-          `- \`${s.effectiveStatus}\` | label: \`${s.label || "-"}\` | cwd: \`${s.cwd || "-"}\` | id: \`${s.sessionId}\``
-        );
-      }
-    }
+    agyRes = await callMcpTool(AGY_BRIDGE_MCP, "agy_list_sessions", {}, 15000);
   } catch (err) {
-    lines.push("", `**Antigravity**: 查询失败 (${err.message})`);
+    agyErr = err.message;
   }
 
+  let codexRes = null;
+  let codexErr = "";
   try {
-    const codex = await callMcpTool(CODEX_BRIDGE_MCP, "codex_list_threads", { limit: 6 }, 15000);
-    const bindingEntries = Object.entries(codex?.bindings || {});
-    const discovered = Array.isArray(codex?.discoveredSessions) ? codex.discoveredSessions : [];
-    lines.push("", "**Codex Desktop (`/codex`)**:");
-    if (bindingEntries.length > 0) {
-      lines.push("已绑定项目:");
-      for (const [cwd, info] of bindingEntries.slice(0, 8)) {
-        const shortName = path.win32.basename(cwd) || cwd;
-        const label = info?.label ? `${info.label}` : shortName;
-        lines.push(`- \`${shortName}\` (${label}) -> \`${info?.threadId || "-"}\``);
-      }
-    }
-    if (discovered.length > 0) {
-      lines.push("近期会话:");
-      for (const d of discovered.slice(0, 5)) {
-        const name = d.threadName || path.win32.basename(d.cwd || "") || "-";
-        lines.push(`- \`${name}\` | \`${d.cwd || "-"}\` -> \`${d.threadId}\``);
-      }
-    }
-    if (bindingEntries.length === 0 && discovered.length === 0) {
-      lines.push("- （未发现活跃会话）");
-    }
+    codexRes = await callMcpTool(CODEX_BRIDGE_MCP, "codex_list_threads", { limit: 15 }, 15000);
   } catch (err) {
-    lines.push("", `**Codex Desktop**: 查询失败 (${err.message})`);
+    codexErr = err.message;
   }
 
-  return lines.join("\n");
+  const { items, agyLines, codexBoundLines, codexRecentLines } = buildIndexedList(agyRes, codexRes);
+
+  lines.push("", "**Antigravity (`/agy`)**:");
+  if (agyErr) {
+    lines.push(`- 查询失败 (${agyErr})`);
+  } else if (agyLines.length === 0) {
+    lines.push("- （暂无，请先在 Antigravity 窗口运行 `/agy-inbox`）");
+  } else {
+    lines.push(...agyLines);
+  }
+
+  lines.push("", "**Codex Desktop (`/codex`)**:");
+  if (codexErr) {
+    lines.push(`- 查询失败 (${codexErr})`);
+  } else if (codexBoundLines.length === 0 && codexRecentLines.length === 0) {
+    lines.push("- （未发现活跃会话）");
+  } else {
+    if (codexBoundLines.length > 0) {
+      lines.push("已绑定项目:", ...codexBoundLines);
+    }
+    if (codexRecentLines.length > 0) {
+      lines.push("近期会话:", ...codexRecentLines);
+    }
+  }
+
+  if (items.length > 0) {
+    lines.push("", "发送 `/use <编号>` 快速切换（如 `/use 1` 或 `/use 1 你好`）。");
+  }
+
+  return { summary: lines.join("\n"), items };
 }
 
 const seenMessageIds = new Set();
@@ -243,9 +263,35 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     }
 
     if (cmd.kind === "list") {
-      const summary = await formatListSummary(activeRoute);
+      const { summary, items } = await formatListSummary(activeRoute);
+      saveLastList(chatKey, items);
       await replyWebhook(webhook, "会话列表", summary);
       return;
+    }
+
+    if (cmd.kind === "use") {
+      const list = getLastList(chatKey);
+      const item = list.find((x) => x.index === cmd.index);
+      if (!item) {
+        await replyWebhook(
+          webhook,
+          "未找到编号",
+          `未找到编号 \`${cmd.index}\`，请先发送 \`/list\` 获取最新编号列表。`
+        );
+        return;
+      }
+      saveChatRoute(chatKey, item.target, item.selector);
+      const name = item.target === "agy" ? "Antigravity" : "Codex Desktop";
+      if (!cmd.message) {
+        await replyWebhook(
+          webhook,
+          "已切换会话",
+          `✅ 已切换到 **[${item.index}] ${name}** (\`${item.display}\`)，后续直接发消息即可持续对话。`
+        );
+        return;
+      }
+      cmd.target = item.target;
+      cmd.selector = item.selector;
     }
 
     if (cmd.kind === "switch") {
