@@ -139,7 +139,7 @@ async function enqueueMessage(threadId, requestId, message) {
 // Session JSONL discovery & read-only ReplyTracker (ported from codex-reply.py)
 // ---------------------------------------------------------------------------
 
-async function walkJsonlFiles(dir, out = []) {
+export async function walkJsonlFiles(dir, out = []) {
   let entries;
   try {
     entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -344,6 +344,8 @@ class ReplyTracker {
     if (!record || typeof record !== "object") return null;
     const payload = record.payload && typeof record.payload === "object" ? record.payload : {};
     const kind = record.type;
+    if (kind) this.sawEvent = true;
+    if (kind === "turn_context" || kind === "event_msg" || kind === "response_item") this.sawKnownEvent = true;
     const event = payload.type;
 
     if (kind === "turn_context" || (kind === "event_msg" && event === "task_started")) {
@@ -488,6 +490,9 @@ async function waitForReply(filePath, tracker, timeoutSeconds) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         return tracker.result("timeout", {
+          ...(tracker.sawEvent && !tracker.sawKnownEvent
+            ? { warning: "Codex 日志格式可能已变化，请升级 codex-bridge 或运行 doctor" }
+            : {}),
           error:
             "No completed reply yet. Keep the Codex Desktop session open and call codex_wait with the same request_id; do NOT resend via codex_ask.",
         });
@@ -912,13 +917,15 @@ async function runWaitCli(argv) {
   process.exit(result.status === "completed" ? 0 : 2);
 }
 
-if (process.argv.includes("--wait")) {
-  runWaitCli(process.argv.slice(2)).catch((err) => {
-    process.stdout.write(
-      JSON.stringify({ status: "error", error: err.message || String(err) }, null, 2) + "\n"
-    );
-    process.exit(2);
-  });
-} else {
-  startMcpServer("codex-bridge", TOOLS, async (name, args) => toolResult(await handleToolCall(name, args)));
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes("--wait")) {
+    runWaitCli(process.argv.slice(2)).catch((err) => {
+      process.stdout.write(
+        JSON.stringify({ status: "error", error: err.message || String(err) }, null, 2) + "\n"
+      );
+      process.exit(2);
+    });
+  } else {
+    startMcpServer("codex-bridge", TOOLS, async (name, args) => toolResult(await handleToolCall(name, args)));
+  }
 }

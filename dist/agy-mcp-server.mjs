@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -108,7 +109,7 @@ function saveSessions(sessions) {
   atomicWriteJson(getSessionsFile(), sessions);
 }
 
-function listSessionsWithStatus() {
+export function listSessionsWithStatus() {
   const sessions = loadSessions();
   return Object.values(sessions)
     .map((entry) => ({
@@ -727,11 +728,13 @@ async function handleToolCall(name, args = {}) {
   };
 }
 
-const flags = parseCliArgs(process.argv.slice(2));
-if (flags.listen) {
-  runListenMode(flags);
-} else if (flags.reply) {
-  await runReplyMode(flags);
-} else {
-  startMcpServer("agy-bridge", TOOLS, handleToolCall);
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const flags = parseCliArgs(process.argv.slice(2));
+  if (flags.listen) {
+    runListenMode(flags);
+  } else if (flags.reply) {
+    await runReplyMode(flags);
+  } else {
+    startMcpServer("agy-bridge", TOOLS, handleToolCall);
+  }
 }

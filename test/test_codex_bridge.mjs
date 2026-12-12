@@ -100,3 +100,26 @@ test("both servers accept leading newlines and Content-Type before Content-Lengt
       JSON.parse(fs.readFileSync(new URL("../plugin.json", import.meta.url))).version);
   }
 });
+
+test("doctor reports missing Codex and optional services without crashing", (t) => {
+  const { root, env } = fixture(t);
+  const run = spawnSync(process.execPath, ["dist/doctor.mjs"], {
+    cwd: new URL("../", import.meta.url), encoding: "utf8",
+    env: { ...process.env, ...env, CODEX_HOME: path.join(root, "empty"), AGY_BRIDGE_DIR: root },
+  });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stdout, /❌.*codex.exe/);
+  assert.match(run.stdout, /sessions.*0/);
+  assert.match(run.stdout, /Antigravity/);
+  assert.match(run.stdout, /DINGTALK_CLIENT_SECRET/);
+});
+
+test("unknown event formats warn only when no recognized event was seen", async (t) => {
+  const { args, client, log } = fixture(t);
+  fs.writeFileSync(log, '{"type":"new_format"}\n');
+  await client(async call => {
+    assert.match((await call("codex_wait", args)).warning, /doctor/);
+    fs.appendFileSync(log, turn(args.requestId)[0]);
+    assert.equal((await call("codex_wait", args)).warning, undefined);
+  });
+});
