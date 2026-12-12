@@ -2,14 +2,35 @@
 
 [简体中文](README.md) · **English**
 
+**Windows only.** Requires Node.js 20 or later, Codex Desktop and Google Antigravity.
+
 Zero-dependency local MCP plugin for **Google Antigravity** to collaborate directly with live **OpenAI Codex Desktop** sessions per workspace on Windows—without `thread-store conflict` write locks, without shell quoting bugs, and **without blocking your chat while waiting for Codex**.
+
+## Quick start
+
+Clone into the Antigravity plugin directory in PowerShell. For an existing checkout, start at line three from the repository root.
+
+```powershell
+git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gemini\config\plugins\codex-bridge"
+Set-Location "$env:USERPROFILE\.gemini\config\plugins\codex-bridge"
+.\setup.ps1 -RegisterAgyBridge
+npm run doctor
+```
+
+[setup.ps1](setup.ps1) supports Windows PowerShell 5.1 and runs diagnostics at the end. With no switches it only checks the environment. Combine switches as needed.
+
+- `-RegisterAgyBridge` backs up an existing `~/.codex/config.toml` with a timestamp before adding the inbox command for this checkout. Existing registrations keep their original path.
+- `-CopyCodexExe` copies the WindowsApps executable into `~/.codex/bin` for SSH use if the destination is missing.
+- `-SetupDingTalk` creates `dingtalk/.env` if missing and installs gateway dependencies. The core servers require no install.
+
+Verify the plugin under **Customizations → Installed** in Antigravity and open a new session. Restart Codex to load the inbox tools. Run `npm run doctor` to check configuration again and `npm test` for all tests.
 
 ## Features
 
-- **Cross-Machine & DingTalk Image Transfer (`v1.5.0`)**: `codex_ask` and `agy_ask` accept `images` (`dataBase64` / `path`) to materialize images directly on the receiver machine over MCP/SSH; the DingTalk gateway also downloads incoming DM/rich-text images and forwards their local paths.
-- **Bidirectional Mode: Codex → Antigravity Live-Window Inbox (`v1.3.0`)**: Adds `agy-mcp-server.mjs` and the `/agy-inbox` skill so Codex Desktop can call `agy_ask` to message an open Antigravity live window with **zero idle LLM token consumption**, targeting by `sessionId` / `cwd` / `label` locally or over Tailscale SSH.
-- **Remote SSH Passthrough (`v1.2.1`)**: Run Antigravity (Machine A) and Codex Desktop (Machine B) on separate Windows machines over Tailscale/LAN. With `--ssh-target <user>@<tailscale-ip>` (or `CODEX_BRIDGE_SSH_TARGET`) and `dist/run.cmd` (auto-detecting bundled `dist/node.exe`, `%ProgramFiles%\nodejs\node.exe`, or `node`), `wait_command` (including `--wait` timeout follow-ups) automatically preserves `ssh -o BatchMode=yes` and `--ssh-target` for non-blocking remote background waits.
-- **Non-Blocking Chat While Waiting (`v1.1.0`)**:
+- **Cross-Machine & DingTalk Image Transfer**: `codex_ask` and `agy_ask` accept `images` (`dataBase64` / `path`) to materialize images directly on the receiver machine over MCP/SSH; the DingTalk gateway also downloads incoming DM/rich-text images and forwards their local paths.
+- **Bidirectional Mode: Codex → Antigravity Live-Window Inbox**: Adds `agy-mcp-server.mjs` and the `/agy-inbox` skill so Codex Desktop can call `agy_ask` to message an open Antigravity live window with **zero idle LLM token consumption**, targeting by `sessionId` / `cwd` / `label` locally or over Tailscale SSH.
+- **Remote SSH Passthrough**: Run Antigravity (Machine A) and Codex Desktop (Machine B) on separate Windows machines over Tailscale/LAN. With `--ssh-target <user>@<tailscale-ip>` (or `CODEX_BRIDGE_SSH_TARGET`) and `dist/run.cmd` (auto-detecting bundled `dist/node.exe`, `%ProgramFiles%\nodejs\node.exe`, or `node`), `wait_command` (including `--wait` timeout follow-ups) automatically preserves `ssh -o BatchMode=yes` and `--ssh-target` for non-blocking remote background waits.
+- **Non-Blocking Chat While Waiting**:
   - `codex_ask` defaults to a **3-second short wait** (instant answers return right away; longer Codex turns return `status: "queued"` + a ready-to-run `wait_command` without locking the chat).
   - Antigravity runs `node dist/mcp-server.mjs --wait ...` as a lightweight read-only background task (`WaitMsBeforeAsync: 500`, zero LLM token overhead, up to 10 min wait), freeing the chat immediately and waking up automatically when Codex completes.
 - **Live Desktop Co-piloting**: Enqueues prompts directly into open Codex Desktop threads via `codex.exe queue --thread <uuid>` and reads replies read-only from `~/.codex/sessions/.../*.jsonl` (supports rotated `<threadId>_<segmentUuid>.jsonl` segments and automatic live rollover switching while waiting).
@@ -17,14 +38,6 @@ Zero-dependency local MCP plugin for **Google Antigravity** to collaborate direc
 - **Session Title Discovery**: Reads `~/.codex/session_index.jsonl` so `codex_list_threads` shows human-readable conversation names (`threadName`) alongside workspace paths and UUIDs.
 - **Idempotent In-Flight Guard**: Tracks pending `request_id` per thread to prevent accidental duplicate sends.
 - **Zero External Dependencies**: Pure Node.js ESM (`Node.js >= 20`).
-
-## Quick Install (Windows PowerShell)
-
-```powershell
-git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gemini\config\plugins\codex-bridge"
-```
-
-Then open a **new session** in Antigravity (or check **Customizations → Installed** to verify `Codex Desktop Bridge` is enabled).
 
 ## MCP Tools & Background Watcher
 
@@ -73,7 +86,7 @@ Then open a **new session** in Antigravity (or check **Customizations → Instal
   }
   ```
 
-## Bidirectional Mode: Codex → Antigravity Live-Window Inbox (`v1.3.0`)
+## Bidirectional Mode: Codex → Antigravity Live-Window Inbox
 
 Allows **Codex Desktop** to send messages directly to an open **Google Antigravity** live conversation and wait for replies, with **zero idle LLM token consumption**.
 
@@ -105,12 +118,24 @@ Allows **Codex Desktop** to send messages directly to an open **Google Antigravi
 4. **MCP tools exposed to Codex**: `agy_list_sessions`, `agy_ask`, `agy_wait` (`agy_ask` accepts `callbackCodexThread` for non-blocking 3s wait + automatic `codex.exe queue` wakeup on reply).
 5. **Optional env & tests**:
    - `AGY_BRIDGE_DIR`: Override the inbox state/queue directory (default `%USERPROFILE%\.gemini\agy-bridge`).
-   - Run tests: `node --test test/test_agy_bridge.mjs`.
+   - Run all tests with `npm test`.
 
-## Optional: DingTalk Stream Gateway (`v1.4.0`)
+## Optional DingTalk Stream gateway
 
-Connects mobile/desktop DingTalk to both Codex Desktop and Antigravity live windows over DingTalk **Stream mode** (no public IP required; core MCP servers remain zero-dependency):
+1. Create an internal enterprise app, enable the robot, select Stream mode, publish it and configure access. Add the robot to each target group.
+2. Grant **企业内机器人发送消息权限** for [direct messages](https://dingtalk.apifox.cn/api-140273128), [group messages](https://dingtalk.apifox.cn/api-140274320) and [incoming file downloads](https://dingtalk.apifox.cn/api-140599627). Verify [media upload](https://s.apifox.cn/apidoc/docs-site/467052/api-9093351) access in the app console. Internal apps normally have it by default.
+3. Run `.\setup.ps1 -SetupDingTalk`, fill in `DINGTALK_CLIENT_ID` and `DINGTALK_CLIENT_SECRET` in `dingtalk/.env`, then start `dingtalk\start.cmd`. Send a message, copy the logged `senderStaffId` into `ALLOWED_SENDER_STAFF_IDS` (comma-separated) and restart. Access is denied by default. With an empty list, `ALLOW_ALL_SENDERS=true` lets anyone who can reach the robot direct local agents.
+4. Use `/list` and `/use 1` to choose a session, or send `/codex <prompt>`, `/agy <prompt>` or `/help`. Incoming images are downloaded and passed to the agent as local paths.
 
-1. Copy `dingtalk/.env.example` to `dingtalk/.env` and fill in `DINGTALK_CLIENT_ID` and `DINGTALK_CLIENT_SECRET`.
-2. Double-click `dingtalk\start.cmd` (runs `npm install` automatically on first launch).
-3. DingTalk commands: `/list`, `/codex <prompt>`, `/agy <prompt>`, `/help` (also supports sending images directly in DM or rich-text messages).
+### Reply attachments
+
+Reference files on the gateway computer explicitly in the agent reply. Both direct and group chats support attachments. Everyone in the group can see files sent there.
+
+```text
+![Preview](<D:\Reports\weekly chart.png>)
+[[file:D:\Reports\weekly.pdf]]
+```
+
+Bare paths do not trigger uploads. Each reply can send up to five files of up to 20 MB each. Images can be png, jpg, jpeg, gif, webp or bmp. Other files can be pdf, txt, md, log, csv, json, zip, docx, xlsx or pptx. DingTalk may impose lower limits. The text reply lists failed attachments. Explicit references trigger automatic uploads, so restrict access to trusted users and keep private files out of replies.
+
+Writing a new image removes regular files last modified over seven days ago from the same upload directory. Keep permanent files elsewhere.

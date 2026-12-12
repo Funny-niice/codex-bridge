@@ -2,16 +2,37 @@
 
 **简体中文** · [English](README.en.md)
 
+**仅支持 Windows**。需要 Node.js ≥ 20、Codex Desktop 和 Google Antigravity。
+
 零外部依赖的 **Google Antigravity** 本地 MCP 插件，用于在 Windows 上直接与 **OpenAI Codex 桌面端**已打开的活会话进行多轮协作——每个项目独立绑定专属会话，避免 `thread-store conflict` 写锁冲突、告别 Shell 参数转义问题，并支持**等待 Codex 回复期间继续正常与 Antigravity 对话**。
+
+## 快速开始
+
+首次安装时，在 PowerShell 中克隆到 Antigravity 插件目录。已有仓库可直接进入仓库根目录，从第三行开始。
+
+```powershell
+git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gemini\config\plugins\codex-bridge"
+Set-Location "$env:USERPROFILE\.gemini\config\plugins\codex-bridge"
+.\setup.ps1 -RegisterAgyBridge
+npm run doctor
+```
+
+[setup.ps1](setup.ps1) 支持 Windows PowerShell 5.1，每次运行最后都会自检。无参数时只检查环境。可按需组合以下开关。
+
+- `-RegisterAgyBridge` 在修改已有 `~/.codex/config.toml` 前创建带时间戳的备份，追加指向本仓库的收件箱配置。已有同名配置时保留原路径。
+- `-CopyCodexExe` 在 SSH 无法启动 WindowsApps 中的 Codex 时，将程序复制到 `~/.codex/bin`。已有文件不会覆盖。
+- `-SetupDingTalk` 仅在缺失时创建 `dingtalk/.env`，并安装网关依赖。核心服务无需安装依赖。
+
+在 Antigravity 的 **Customizations → Installed** 确认插件已启用，打开新会话。重启 Codex 后可调用收件箱工具。用 `npm run doctor` 复查环境，`npm test` 运行全部测试。
 
 ---
 
 ## 核心特性
 
-- **跨机传图与钉钉传图（`v1.5.0`）**：`codex_ask` 与 `agy_ask` 支持 `images`（`dataBase64` / `path`）将图片经由现有 MCP/SSH 通道自动落盘到接收端本机再附带路径；钉钉网关支持接收单聊图片及富文本内嵌图片并自动下载转发给目标 Agent。
-- **双向通信：Codex → Antigravity 活窗口收件箱（`v1.3.0`）**：新增 `agy-mcp-server.mjs` 与 `/agy-inbox` Skill，支持从 Codex 桌面端通过 `agy_ask` 主动向 Antigravity 正在打开的活窗口发消息并等待回复；闲置监听期间 **0 Token 消耗**，支持按 `sessionId` / `cwd` / `label` 精准路由，同时兼容本机与 Tailscale SSH 跨机调用。
-- **跨电脑 SSH 透传（`v1.2.1`）**：支持 Antigravity（A 机）与 Codex 桌面端（B 机）分离部署（如通过 Tailscale 组网）。通过 `--ssh-target <user>@<tailscale-ip>`（或环境变量 `CODEX_BRIDGE_SSH_TARGET`）与内置 `dist/run.cmd`（自动探测同目录 `dist/node.exe`、`%ProgramFiles%\nodejs\node.exe` 或全局 `node`），`wait_command`（含 `--wait` 超时续等）会自动附带 `ssh -o BatchMode=yes` 与 `--ssh-target` 前缀，实现跨机后台无阻塞等待。
-- **边等边聊 + 自动唤醒（`v1.1.0`）**：
+- **跨机传图与钉钉传图**：`codex_ask` 与 `agy_ask` 支持 `images`（`dataBase64` / `path`）将图片经由现有 MCP/SSH 通道自动落盘到接收端本机再附带路径；钉钉网关支持接收单聊图片及富文本内嵌图片并自动下载转发给目标 Agent。
+- **双向通信：Codex → Antigravity 活窗口收件箱**：新增 `agy-mcp-server.mjs` 与 `/agy-inbox` Skill，支持从 Codex 桌面端通过 `agy_ask` 主动向 Antigravity 正在打开的活窗口发消息并等待回复；闲置监听期间 **0 Token 消耗**，支持按 `sessionId` / `cwd` / `label` 精准路由，同时兼容本机与 Tailscale SSH 跨机调用。
+- **跨电脑 SSH 透传**：支持 Antigravity（A 机）与 Codex 桌面端（B 机）分离部署（如通过 Tailscale 组网）。通过 `--ssh-target <user>@<tailscale-ip>`（或环境变量 `CODEX_BRIDGE_SSH_TARGET`）与内置 `dist/run.cmd`（自动探测同目录 `dist/node.exe`、`%ProgramFiles%\nodejs\node.exe` 或全局 `node`），`wait_command`（含 `--wait` 超时续等）会自动附带 `ssh -o BatchMode=yes` 与 `--ssh-target` 前缀，实现跨机后台无阻塞等待。
+- **边等边聊 + 自动唤醒**：
   - `codex_ask` 默认只短等 **3 秒**（简单问题秒回；长任务立刻返回 `status: "queued"` 与 `wait_command`，绝不卡死主对话）。
   - Antigravity 拿到 `wait_command` 后通过后台轻量只读 Node 进程（`node mcp-server.mjs --wait ...`，`0` 额外 Token 消耗，最高可等 10 分钟）监听 `.jsonl`，0.5 秒释放对话框让你继续正常聊天，Codex 回复完毕后自动唤醒主会话呈现结果。
 - **直连 Codex 桌面端活窗口**：通过 `codex.exe queue --thread <uuid>` 将消息投入桌面端已打开的线程，并以**只读模式**监听 `~/.codex/sessions/.../*.jsonl` 获取最终回复（永不抢占写锁，桌面端实时可见、随时可人工接管；支持 `<threadId>_<segmentUuid>.jsonl` 分片日志及等待期间自动无缝切换新分片）。
@@ -19,25 +40,6 @@
 - **自动识别会话标题**：自动读取 `~/.codex/session_index.jsonl`，调用 `codex_list_threads` 时会同时展示你在 Codex 桌面端起的会话名称（`threadName`）、工作区路径与线程 UUID。
 - **防重复发送保护**：内存按 `threadId` 托管 `request_id`，前一条请求未完成时默认返回 `in_flight` 拦住，防止超时后重复派发。
 - **零外部依赖**：纯 Node.js ESM 实现（要求 **Node.js ≥ 20**），无需 `npm install`。
-
----
-
-## 快速安装（Windows PowerShell）
-
-前提条件：已安装 **Node.js ≥ 20**、**Google Antigravity** 与 **OpenAI Codex 桌面端**。
-
-在 PowerShell 中执行以下命令即可安装：
-
-```powershell
-git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gemini\config\plugins\codex-bridge"
-```
-
-安装完成后：
-1. 在 Antigravity 中打开 **Customizations → Installed**，确认 **Codex Desktop Bridge** 已开启。
-2. **新建一个会话**，插件的 5 个 MCP 工具与 `/codex-collab` Skill 即会自动生效。
-3. *（可选）* 如果开启了终端命令审批，可将只读监听命令（如 `node *codex-bridge*--wait*`）加入命令白名单，实现全程无弹窗后台等待。
-
-后续在另一台电脑同步更新只需进入插件目录执行 `git pull`，不会影响各自的本地 `threads.json`。
 
 ---
 
@@ -96,7 +98,7 @@ git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gem
 
 ---
 
-## 双向通信：Codex → Antigravity 活窗口收件箱（`v1.3.0`）
+## 双向通信：Codex → Antigravity 活窗口收件箱
 
 支持从 **Codex 桌面端** 主动向 **Antigravity 正在打开的活窗口** 发送消息并等待回复，闲置等待期间 **0 Token 消耗**。
 
@@ -128,19 +130,26 @@ git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gem
 4. **提供的 MCP 工具**：`agy_list_sessions`、`agy_ask`、`agy_wait`（`agy_ask` 支持传 `callbackCodexThread` 实现 3 秒短等 + 完成后自动通过 `codex.exe queue` 反向唤醒 Codex，不阻塞对话）。
 5. **可选环境变量与测试**：
    - `AGY_BRIDGE_DIR`：自定义收件箱状态与队列目录（默认 `%USERPROFILE%\.gemini\agy-bridge`）。
-   - 运行自动化测试：`node --test test/test_agy_bridge.mjs`。
+   - 运行自动化测试：`npm test`。
 
 ---
 
-## 可选：钉钉 Stream 网关（`v1.4.0`）
+## 可选的钉钉 Stream 网关
 
-通过钉钉 **Stream 模式**（WebSocket 长连接，无需公网 IP）在手机/电脑钉钉里同时调度 Codex 与 Antigravity（核心 MCP 服务仍保持零外部依赖；仅在启用钉钉网关时安装 `dingtalk/` 的依赖）：
+1. 在钉钉开放平台创建企业内部应用，启用机器人，选择 Stream 模式接收消息，发布应用并设置可用范围。群聊需将机器人加入目标群。
+2. 申请**企业内机器人发送消息权限**，用于[单聊](https://dingtalk.apifox.cn/api-140273128)、[群聊](https://dingtalk.apifox.cn/api-140274320)和[下载机器人收到的文件](https://dingtalk.apifox.cn/api-140599627)。确认应用可调用[媒体上传](https://s.apifox.cn/apidoc/docs-site/467052/api-9093351)，企业内部应用通常默认开通。以应用控制台为准。
+3. 运行 `.\setup.ps1 -SetupDingTalk`，在 `dingtalk/.env` 填入 `DINGTALK_CLIENT_ID` 和 `DINGTALK_CLIENT_SECRET`，启动 `dingtalk\start.cmd`。首次发消息后，从控制台复制 `senderStaffId` 到 `ALLOWED_SENDER_STAFF_IDS`（英文逗号分隔），重启网关。默认拒绝所有人。仅在白名单为空时，`ALLOW_ALL_SENDERS=true` 才允许所有能联系机器人的人调度本机 Agent。
+4. 用 `/list` 查看会话，`/use 1` 切换，也可用 `/codex 问题`、`/agy 问题` 或 `/help`。网关可下载收到的图片并将本机路径传给 Agent。
 
-1. 复制 `dingtalk/.env.example` 为 `dingtalk/.env`，填入钉钉开放平台应用的 `DINGTALK_CLIENT_ID` 和 `DINGTALK_CLIENT_SECRET`。
-2. 双击 `dingtalk\start.cmd`（首次运行会自动 `npm install`）。
-3. 钉钉指令：
-   - `/list`（或 `/status`）：查看在线 Antigravity 会话与 Codex 线程
-   - `/codex <问题>` 或 `/codex @<threadId|路径> <问题>`
-   - `/agy <问题>` 或 `/agy @<label|cwd|sessionId> <问题>`
-   - `/help`：查看帮助
-   - 支持在私聊直接发图片（或图文混排），网关会自动下载并把本机图片路径附带转给当前锁定的 Agent。
+### 回传附件
+
+在 Agent 回复中显式引用网关所在电脑的文件。单聊和群聊均支持，群成员可以看到返回的附件。
+
+```text
+![预览](<D:\Reports\weekly chart.png>)
+[[file:D:\Reports\weekly.pdf]]
+```
+
+裸路径不会触发上传。每次最多 5 个文件，每个不超过 20 MB。允许图片 png、jpg、jpeg、gif、webp、bmp，以及文件 pdf、txt、md、log、csv、json、zip、docx、xlsx、pptx。钉钉可能另有限制。失败项会在文字末尾说明。显式标记会自动上传，请仅向可信账号开放，避免在回复中引用私密文件。
+
+新图片写入时会清理同一上传目录中修改时间超过 7 天的普通文件。请勿在上传目录长期保存资料。

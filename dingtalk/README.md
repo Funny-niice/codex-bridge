@@ -4,6 +4,8 @@
 
 ## 1. 填入密钥
 
+先按[主文档](../README.md#可选的钉钉-stream-网关)开通机器人和接口权限。首次运行前，将本目录的 `.env.example` 复制为 `.env`，已有文件请保留。也可在仓库根目录运行 `.\setup.ps1 -SetupDingTalk` 完成复制和依赖安装。
+
 打开同目录下的 `.env` 文件（已在 `.gitignore` 中忽略，不会上传），填入钉钉开放平台应用的凭证：
 
 ```dotenv
@@ -13,10 +15,11 @@ DINGTALK_CLIENT_SECRET=你的ClientSecret
 
 ## 2. 启动网关
 
-双击 `start.cmd`，或命令行运行：
+双击 `start.cmd`，或从仓库根目录运行以下命令。
 
 ```powershell
-cd D:\CodexProject\_shared\dingtalk-bridge
+Set-Location .\dingtalk
+npm install
 npm start
 ```
 
@@ -32,3 +35,16 @@ npm start
 - `/agy <问题>`：发给当前在线的 Antigravity 活窗口（需先在该窗口开启 `/agy-inbox`）
 - `/agy @<label|cwd|sessionId> <问题>`：发给指定 Antigravity 窗口
 - `/help`：显示指令帮助
+
+## 4. 回传附件
+
+在 Agent 回复中显式引用网关所在电脑的文件。单聊和群聊均支持，群成员可以看到返回的附件。
+
+```text
+![预览](<D:\Reports\weekly chart.png>)
+[[file:D:\Reports\weekly.pdf]]
+```
+
+裸路径不会触发上传。每次最多 5 个文件，每个不超过 20 MB。允许图片 png、jpg、jpeg、gif、webp、bmp，以及文件 pdf、txt、md、log、csv、json、zip、docx、xlsx、pptx。钉钉可能另有限制。失败项会在文字末尾说明。显式标记会自动上传，请仅向可信账号开放，避免在回复中引用私密文件。
+
+新图片写入时会清理同一上传目录中修改时间超过 7 天的普通文件。请勿在上传目录长期保存资料。
