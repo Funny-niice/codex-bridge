@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  askAntigravity,
   buildIndexedList,
   callMcpTool,
   extensionFromContentType,
@@ -222,4 +223,17 @@ test("reply attachments require explicit local references and enforce type, size
   assert.equal(files[0].image, true);
   assert.equal(files[1].image, false);
   assert.deepEqual(skipped.map(s => s.split("（")[0]), ["relative.txt", "secret.exe", "big.zip", "gone.txt", "d.json"]);
+});
+
+test("first agy_ask respects the configured wait budget", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dt-ask-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const script = path.join(root, "echo.mjs");
+  const shared = new URL("../../dist/shared.mjs", import.meta.url);
+  fs.writeFileSync(script, `import { startMcpServer, toolResult } from "${shared}";
+    startMcpServer("echo", [], (name, args) => toolResult({ name, timeout: args.timeoutSeconds }));`);
+  for (const [maxWaitSeconds, timeout] of [[3, 3], [0, 120], [300, 120]]) {
+    assert.deepEqual(await askAntigravity(script, { message: "hi", maxWaitSeconds }),
+      { name: "agy_ask", timeout });
+  }
 });

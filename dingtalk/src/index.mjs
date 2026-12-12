@@ -1,7 +1,6 @@
 import { appendImagePathsToMessage, cleanUploads } from "../../dist/shared.mjs";
 import { DWClient, TOPIC_ROBOT } from "dingtalk-stream";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -392,12 +391,6 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     const activeRoute = getActiveRoute(chatKey);
     const effectiveText = rawText || (downloadCodes.length > 0 ? "请查看并分析这些图片" : "");
     const cmd = parseCommand(effectiveText, activeRoute);
-    let imagePaths = [];
-    if (downloadCodes.length > 0 && (cmd.kind === "ask" || cmd.kind === "use")) {
-      for (const code of downloadCodes.slice(0, 10)) {
-        imagePaths.push(await downloadDingTalkImage(code, ctx.robotCode));
-      }
-    }
     if (cmd.kind === "help") {
       await replyMessage(ctx, "帮助", HELP_TEXT);
       return;
@@ -423,6 +416,7 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       }
       saveChatRoute(chatKey, item.target, item.selector);
       const name = item.target === "agy" ? "Antigravity" : "Codex Desktop";
+      if (!cmd.message && downloadCodes.length) cmd.message = "请查看并分析这些图片";
       if (!cmd.message) {
         await replyMessage(
           ctx,
@@ -450,6 +444,10 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       saveChatRoute(chatKey, cmd.target, cmd.selector);
     }
 
+    const imagePaths = [];
+    for (const code of downloadCodes.slice(0, 10)) {
+      imagePaths.push(await downloadDingTalkImage(code, ctx.robotCode));
+    }
     const message = appendImagePathsToMessage(cmd.message, imagePaths) +
       "\n钉钉回传仅限用户要求的本机附件，图片用 ![说明](<绝对路径>)，文件用 [[file:绝对路径]]。";
     if (cmd.target === "agy") {

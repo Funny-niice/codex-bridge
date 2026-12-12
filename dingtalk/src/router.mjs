@@ -396,7 +396,8 @@ export async function askCodex(codexScriptPath, { targetSelector, message, maxWa
  * Call agy_ask and wait via agy_wait in 120s chunks (maxWaitSeconds <= 0 means wait indefinitely).
  */
 export async function askAntigravity(agyScriptPath, { targetSelector, message, maxWaitSeconds = 0 }, options = {}) {
-  const args = { message, from: "dingtalk", timeoutSeconds: 120 };
+  const timeoutSeconds = maxWaitSeconds > 0 ? Math.min(120, maxWaitSeconds) : 120;
+  const args = { message, from: "dingtalk", timeoutSeconds };
   if (targetSelector) {
     if (/^[0-9a-f-]{32,36}$/i.test(targetSelector)) {
       args.sessionId = targetSelector;
@@ -411,7 +412,7 @@ export async function askAntigravity(agyScriptPath, { targetSelector, message, m
     agyScriptPath,
     async (call) => {
       const deadline = maxWaitSeconds > 0 ? Date.now() + maxWaitSeconds * 1000 : Infinity;
-      let res = await call("agy_ask", args, 135000);
+      let res = await call("agy_ask", args, (timeoutSeconds + 15) * 1000);
       while (
         (res?.status === "timeout" || res?.status === "pending" || res?.status === "queued") &&
         res.sessionId &&

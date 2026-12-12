@@ -111,6 +111,16 @@ export function cleanUploads(dir) {
   }
 }
 
+function imageExtension(buf) {
+  const header = buf.toString("hex", 0, 12);
+  if (header.startsWith("89504e470d0a1a0a")) return ".png";
+  if (header.startsWith("ffd8ff")) return ".jpg";
+  if (header.startsWith("474946383761") || header.startsWith("474946383961")) return ".gif";
+  if (/^52494646.{8}57454250/.test(header)) return ".webp";
+  if (header.startsWith("424d")) return ".bmp";
+  throw new Error("Unsupported image signature");
+}
+
 export function materializeImages(images, uploadDir) {
   if (!Array.isArray(images) || images.length === 0) return [];
   const savedPaths = [];
@@ -124,8 +134,8 @@ export function materializeImages(images, uploadDir) {
         throw new Error(`Image size out of range (1B..10MiB): got ${buf.length} bytes`);
       }
       const rawName = path.basename(String(item.name || "image.png")).replace(/[^A-Za-z0-9._-]+/g, "_");
-      const ext = path.extname(rawName).toLowerCase();
-      const safeName = ALLOWED_IMAGE_EXTS.has(ext) ? rawName : `${rawName || "image"}.png`;
+      const ext = imageExtension(buf);
+      const safeName = (path.parse(rawName).name || "image") + ext;
       fs.mkdirSync(uploadDir, { recursive: true });
       const outPath = path.join(uploadDir, `${Date.now()}_${crypto.randomBytes(3).toString("hex")}_${safeName}`);
       fs.writeFileSync(outPath, buf);

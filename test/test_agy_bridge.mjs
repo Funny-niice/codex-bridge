@@ -463,7 +463,7 @@ test("upload cleanup removes only expired regular files in the uploads directory
     fs.writeFileSync(file, "data");
     if (name !== "new") fs.utimesSync(file, 1, 1);
   }
-  const [saved] = materializeImages([{ dataBase64: "YQ==" }], dir);
+  const [saved] = materializeImages([{ dataBase64: "iVBORw0KGgo=" }], dir);
   assert.ok(fs.existsSync(saved));
   assert.ok(!fs.existsSync(path.join(dir, "old")));
   for (const name of ["new", "nested/old", "../old"]) assert.ok(fs.existsSync(path.join(dir, name)));
@@ -501,4 +501,19 @@ test("concurrent inboxes keep separate state and reject duplicate watchers", asy
   assert.equal(JSON.parse(output).message, "received");
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, "sessions.json"))), old);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, "sessions/b.json"))).watcherPid, children[1].pid);
+});
+
+test("base64 image headers determine the saved extension and reject non-images", (t) => {
+  const dir = makeTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.throws(() => materializeImages([{ name: "fake.png", dataBase64: "YQ==" }], dir), /signature/);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  for (const [ext, hex] of Object.entries({
+    png: "89504e470d0a1a0a", jpg: "ffd8ffe0", gif: "474946383961",
+    webp: "524946460000000057454250", bmp: "424d",
+  })) {
+    const dataBase64 = Buffer.from(hex, "hex").toString("base64");
+    const [file] = materializeImages([{ name: "sample.txt", dataBase64 }], dir);
+    assert.ok(file.endsWith("_sample." + ext));
+  }
 });
