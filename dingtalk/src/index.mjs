@@ -15,6 +15,8 @@ import {
   extractMessageText,
   isWebhookExpired,
   parseCommand,
+  parseReplyAttachments,
+  MAX_REPLY_BYTES,
 } from "./router.mjs";
 import crypto from "node:crypto";
 
@@ -129,6 +131,7 @@ async function getOpenApiAccessToken() {
   const res = await fetch("https://api.dingtalk.com/v1.0/oauth2/accessToken", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(15000),
     body: JSON.stringify({ appKey: CLIENT_ID, appSecret: CLIENT_SECRET }),
   });
   const data = await res.json().catch(() => ({}));
@@ -143,26 +146,19 @@ async function getOpenApiAccessToken() {
   return cachedToken.token;
 }
 
-async function replyViaOpenApi(ctx, title, text) {
+async function sendRobotMessage(ctx, msgKey, params) {
   const token = await getOpenApiAccessToken();
   const robotCode = ctx.robotCode || CLIENT_ID;
   const isGroup = ctx.conversationType === "2" && ctx.conversationId;
   const url = isGroup
     ? "https://api.dingtalk.com/v1.0/robot/groupMessages/send"
     : "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend";
-  const body = isGroup
-    ? {
-        robotCode,
-        openConversationId: ctx.conversationId,
-        msgKey: "sampleMarkdown",
-        msgParam: JSON.stringify({ title, text }),
-      }
-    : {
-        robotCode,
-        userIds: [ctx.senderStaffId],
-        msgKey: "sampleMarkdown",
-        msgParam: JSON.stringify({ title, text }),
-      };
+  const body = {
+    robotCode,
+    ...(isGroup ? { openConversationId: ctx.conversationId } : { userIds: [ctx.senderStaffId] }),
+    msgKey,
+    msgParam: JSON.stringify(params),
+  };
 
   const res = await fetch(url, {
     method: "POST",
@@ -170,12 +166,48 @@ async function replyViaOpenApi(ctx, title, text) {
       "Content-Type": "application/json",
       "x-acs-dingtalk-access-token": token,
     },
+    signal: AbortSignal.timeout(30000),
     body: JSON.stringify(body),
   });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    console.error(`[dingtalk-bridge] OpenAPI 回复失败 (${res.status}): ${errText}`);
+  const result = await res.json().catch(() => ({}));
+  if (!res.ok || result.errcode || result.invalidStaffIdList?.length || result.flowControlledStaffIdList?.length) {
+    throw new Error("发送失败 " + (result.code || result.errcode || (res.ok ? "接收人无效或限流" : res.status)));
   }
+}
+
+async function sendAttachment(ctx, { file, name, image, type }) {
+  const token = await getOpenApiAccessToken();
+  const data = await fs.promises.readFile(file);
+  if (data.length > MAX_REPLY_BYTES) throw new Error("超过 20 MB");
+  const form = new FormData();
+  const mime = image ? "image/" + (type === "jpg" ? "jpeg" : type) : "application/octet-stream";
+  form.append("media", new Blob([data], { type: mime }), name);
+  const url = new URL("https://oapi.dingtalk.com/media/upload");
+  url.searchParams.set("access_token", token);
+  url.searchParams.set("type", image ? "image" : "file");
+  const res = await fetch(url, { method: "POST", body: form, signal: AbortSignal.timeout(30000) });
+  const result = await res.json().catch(() => ({}));
+  if (!res.ok || result.errcode || !result.media_id) {
+    throw new Error("上传失败 " + (result.errcode || res.status));
+  }
+  const mediaId = result.media_id;
+  if (image) await sendRobotMessage(ctx, "sampleImageMsg", { photoURL: mediaId });
+  else await sendRobotMessage(ctx, "sampleFile", { mediaId, fileName: name, fileType: type });
+}
+
+async function replyWithAttachments(ctx, title, reply) {
+  const { text, files, skipped } = parseReplyAttachments(reply);
+  for (const file of files) {
+    try {
+      await sendAttachment(ctx, file);
+    } catch (err) {
+      const reason = /^(上传失败|发送失败|超过 20 MB)/.test(err.message)
+        ? err.message : "读取、鉴权或网络请求失败";
+      skipped.push(file.name + "（" + reason + "）");
+    }
+  }
+  const note = skipped.length ? "\n\n未发送：" + skipped.join("、").slice(0, 3000) : "";
+  await replyMessage(ctx, title, text, note);
 }
 
 async function downloadDingTalkImage(downloadCode, robotCode) {
@@ -207,12 +239,12 @@ async function downloadDingTalkImage(downloadCode, robotCode) {
   return filePath;
 }
 
-async function replyMessage(ctx, title, markdownText) {
-  const maxLen = 15000;
-  const text =
+async function replyMessage(ctx, title, markdownText, note = "") {
+  const maxLen = 15000 - note.length - 20;
+  const text = (
     markdownText.length > maxLen
       ? markdownText.slice(0, maxLen) + "\n\n...(内容过长已截断)"
-      : markdownText;
+      : markdownText) + note;
 
   if (ctx.webhook && !isWebhookExpired(ctx.webhookExpiredTime)) {
     try {
@@ -234,7 +266,7 @@ async function replyMessage(ctx, title, markdownText) {
     console.log("[dingtalk-bridge] sessionWebhook 已过期或缺失，使用 OpenAPI 主动推送回复...");
   }
 
-  await replyViaOpenApi(ctx, title, text);
+  await sendRobotMessage(ctx, "sampleMarkdown", { title, text });
 }
 
 async function formatListSummary(activeRoute) {
@@ -418,6 +450,8 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       saveChatRoute(chatKey, cmd.target, cmd.selector);
     }
 
+    const message = appendImagePathsToMessage(cmd.message, imagePaths) +
+      "\n钉钉回传仅限用户要求的本机附件，图片用 ![说明](<绝对路径>)，文件用 [[file:绝对路径]]。";
     if (cmd.target === "agy") {
       const targetSelector = cmd.selector || DEFAULT_AGY_TARGET;
       await replyMessage(
@@ -427,14 +461,14 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       );
       const result = await askAntigravity(AGY_BRIDGE_MCP, {
         targetSelector,
-        message: appendImagePathsToMessage(cmd.message, imagePaths),
+        message,
         maxWaitSeconds: MAX_WAIT_SECONDS,
       });
       if (result?.sessionId && !cmd.selector) {
         saveChatRoute(chatKey, "agy", result.sessionId);
       }
       if (result?.status === "completed") {
-        await replyMessage(ctx, "Antigravity 回复", result.reply || "（空回复）");
+        await replyWithAttachments(ctx, "Antigravity 回复", result.reply || "（空回复）");
       } else {
         await replyMessage(
           ctx,
@@ -453,14 +487,14 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     );
     const result = await askCodex(CODEX_BRIDGE_MCP, {
       targetSelector,
-      message: appendImagePathsToMessage(cmd.message, imagePaths),
+      message,
       maxWaitSeconds: MAX_WAIT_SECONDS,
     });
     if (result?.thread_id && !cmd.selector) {
       saveChatRoute(chatKey, "codex", result.thread_id);
     }
     if (result?.status === "completed") {
-      await replyMessage(ctx, "Codex 回复", result.reply || "（空回复）");
+      await replyWithAttachments(ctx, "Codex 回复", result.reply || "（空回复）");
     } else {
       await replyMessage(
         ctx,

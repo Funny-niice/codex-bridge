@@ -12,6 +12,7 @@ import {
   extractMessageText,
   isWebhookExpired,
   parseCommand,
+  parseReplyAttachments,
   resolveCodexSelector,
 } from "../src/router.mjs";
 
@@ -198,4 +199,27 @@ test("extractImageDownloadCodes handles picture and richText payloads", () => {
   );
   assert.equal(extensionFromContentType("image/jpeg"), ".jpg");
   assert.equal(extensionFromContentType("image/webp"), ".webp");
+});
+
+test("reply attachments require explicit local references and enforce type, size and count", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dt-files-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = name => path.join(dir, name);
+  for (const name of ["图 (1).PNG", "report.pdf", "secret.exe", "big.zip", "a.csv", "b.log", "c.md", "d.json"]) {
+    fs.writeFileSync(file(name), "test");
+  }
+  fs.truncateSync(file("big.zip"), 20 * 1024 * 1024 + 1);
+  fs.truncateSync(file("report.pdf"), 20 * 1024 * 1024);
+  const mark = name => `[[file:${file(name)}]]`;
+  const raw = file("a.csv") + " ![web](https://example.org/x.png)";
+  assert.deepEqual(parseReplyAttachments(raw), { text: raw, files: [], skipped: [] });
+  const reply = [
+    `![图](<${file("图 (1).PNG")}>)`, `![图](${file("图 (1).PNG")})`, "[[file:relative.txt]]",
+    ...["report.pdf", "secret.exe", "big.zip", "gone.txt", "a.csv", "b.log", "c.md", "d.json"].map(mark),
+  ].join("\n");
+  const { files, skipped } = parseReplyAttachments(reply);
+  assert.deepEqual(files.map(f => f.type), ["png", "pdf", "csv", "log", "md"]);
+  assert.equal(files[0].image, true);
+  assert.equal(files[1].image, false);
+  assert.deepEqual(skipped.map(s => s.split("（")[0]), ["relative.txt", "secret.exe", "big.zip", "gone.txt", "d.json"]);
 });

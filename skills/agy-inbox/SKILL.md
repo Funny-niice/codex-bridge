@@ -28,7 +28,8 @@ node "$env:USERPROFILE\.gemini\config\plugins\codex-bridge\dist\agy-mcp-server.m
 When the background listener exits and wakes you up with JSON containing `"event": "incoming_message"`:
 
 1. Read `sessionId`, `requestId`, `from`, and `message`.
-2. Execute the requested task or answer the question using the full context of this conversation.
+2. For DingTalk requests, attach only files the user asked to share using `![description](<absolute path>)` for local images or `[[file:absolute path]]` for files.
+   Execute the requested task or answer the question using the full context of this conversation.
 3. Write your final reply as UTF-8 text to a temporary file under `<Artifact Directory Path>\scratch\reply_<requestId>.txt` (using `write_file`), then deliver it with `run_command` (`WaitMsBeforeAsync: 5000`):
    ```powershell
    node "$env:USERPROFILE\.gemini\config\plugins\codex-bridge\dist\agy-mcp-server.mjs" --reply --session "<sessionId>" --request "<requestId>" --file "<temp-reply-path>"

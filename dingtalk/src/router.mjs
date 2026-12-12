@@ -1,3 +1,4 @@
+import { ALLOWED_IMAGE_EXTS } from "../../dist/shared.mjs";
 import fs from "node:fs";
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -434,4 +435,43 @@ export async function askAntigravity(agyScriptPath, { targetSelector, message, m
     },
     options
   );
+}
+
+const FILE_EXTS = new Set([".pdf", ".txt", ".md", ".log", ".csv", ".json", ".zip", ".docx", ".xlsx", ".pptx"]);
+export const MAX_REPLY_BYTES = 20 * 1024 * 1024;
+
+export function parseReplyAttachments(reply) {
+  const files = [];
+  const skipped = [];
+  const seen = new Set();
+  const refs = /!\[[^\]\r\n]*\]\((?:<([^>\r\n]+)>|((?:[^()\r\n]|\([^()\r\n]*\))+))\)|\[\[file:([^\r\n]*?)\]\]/gi;
+  const text = reply.replace(refs, (match, angled, plain, marker) => {
+    const file = (angled ?? plain ?? marker).trim().replace(/^<(.+)>$/, "$1");
+    if (marker === undefined && /^https?:\/\//i.test(file)) return match;
+    const name = path.basename(file) || "空路径";
+    const ext = path.extname(name).toLowerCase();
+    const image = ALLOWED_IMAGE_EXTS.has(ext);
+    const key = process.platform === "win32" ? file.toLowerCase() : file;
+    if (seen.has(key)) return name;
+    seen.add(key);
+    if (!path.isAbsolute(file) || /^[\\/]{2}/.test(file) ||
+        (process.platform === "win32" && !/^[a-z]:[\\/][^:]+$/i.test(file))) {
+      skipped.push(name + "（需要本机绝对路径）");
+    } else if (!image && (marker === undefined || !FILE_EXTS.has(ext))) {
+      skipped.push(name + "（类型不允许）");
+    } else if (files.length >= 5) {
+      skipped.push(name + "（超出 5 个上限）");
+    } else {
+      try {
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile()) skipped.push(name + "（非普通文件）");
+        else if (stat.size > MAX_REPLY_BYTES) skipped.push(name + "（超过 20 MB）");
+        else files.push({ file, name, image, type: ext.slice(1) });
+      } catch {
+        skipped.push(name + "（不存在或不可读）");
+      }
+    }
+    return name;
+  });
+  return { files, skipped, text };
 }
