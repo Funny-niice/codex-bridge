@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import path from "node:path";
 
 /**
  * Parse incoming DingTalk message text into a structured routing command.
@@ -160,21 +161,60 @@ export async function callMcpTool(scriptPath, toolName, args = {}, timeoutMs = 1
 }
 
 /**
+ * Resolve a short selector (label, folder name, or threadName) against codex_list_threads.
+ */
+export function resolveCodexSelector(listResult, selector) {
+  const needle = String(selector || "").trim().toLowerCase();
+  if (!needle || !listResult) return "";
+
+  const bindings = Object.entries(listResult.bindings || {});
+  for (const [cwd, info] of bindings) {
+    const base = path.win32.basename(cwd).toLowerCase();
+    const label = String(info?.label || "").trim().toLowerCase();
+    if (base === needle || label === needle) {
+      return info?.threadId || "";
+    }
+  }
+
+  const discovered = Array.isArray(listResult.discoveredSessions) ? listResult.discoveredSessions : [];
+  for (const d of discovered) {
+    const base = path.win32.basename(d?.cwd || "").toLowerCase();
+    const name = String(d?.threadName || "").trim().toLowerCase();
+    if (base === needle || name === needle) {
+      return d?.threadId || "";
+    }
+  }
+  return "";
+}
+
+/**
  * Call codex_ask and automatically follow up with codex_wait (up to 2 rounds) if queued.
  */
 export async function askCodex(codexScriptPath, { targetSelector, message }, options = {}) {
   const args = { message };
+  let needShortResolve = false;
   if (targetSelector) {
     if (/^[0-9a-f-]{32,36}$/i.test(targetSelector)) {
       args.threadId = targetSelector;
-    } else {
+    } else if (/[\\/]/.test(targetSelector)) {
       args.cwd = targetSelector;
+    } else {
+      needShortResolve = true;
     }
   }
 
   return withMcpClient(
     codexScriptPath,
     async (call) => {
+      if (needShortResolve) {
+        const listed = await call("codex_list_threads", { limit: 20 }, 15000);
+        const threadId = resolveCodexSelector(listed, targetSelector);
+        if (!threadId) {
+          throw new Error(`未找到名为 "${targetSelector}" 的 Codex 会话，请先发 /list 查看可用线程。`);
+        }
+        args.threadId = threadId;
+      }
+
       let res = await call("codex_ask", args, 160000);
       for (let round = 0; round < 2 && (res?.status === "queued" || res?.status === "timeout"); round += 1) {
         if (!res.request_id || !res.thread_id) break;

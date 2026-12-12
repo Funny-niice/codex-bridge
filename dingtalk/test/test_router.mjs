@@ -4,9 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { callMcpTool, parseCommand } from "../src/router.mjs";
+import { callMcpTool, parseCommand, resolveCodexSelector } from "../src/router.mjs";
 
 const AGY_MCP = fileURLToPath(new URL("../../dist/agy-mcp-server.mjs", import.meta.url));
+const CODEX_MCP = fileURLToPath(new URL("../../dist/mcp-server.mjs", import.meta.url));
 
 test("parseCommand routes /help, /list, /agy, /codex and default target", () => {
   assert.deepEqual(parseCommand("/help"), { kind: "help" });
@@ -58,4 +59,27 @@ test("callMcpTool completes live stdio roundtrip with agy-mcp-server", async (t)
   });
   assert.ok(Array.isArray(res.sessions));
   assert.equal(res.sessions.length, 0);
+});
+
+test("resolveCodexSelector matches bindings and discoveredSessions by short name", () => {
+  const sample = {
+    bindings: {
+      "D:\\CodexProject\\rxjh_guaji": { threadId: "uuid-rxjh", label: "rxjh_guaji" },
+      "D:\\CodexProject\\fanli": { threadId: "uuid-fanli", label: "Antigravity 协作 (fanli)" },
+    },
+    discoveredSessions: [
+      { threadId: "uuid-demo", threadName: "建模能力", cwd: "C:\\Users\\demo\\codex" },
+    ],
+  };
+  assert.equal(resolveCodexSelector(sample, "rxjh_guaji"), "uuid-rxjh");
+  assert.equal(resolveCodexSelector(sample, "fanli"), "uuid-fanli");
+  assert.equal(resolveCodexSelector(sample, "建模能力"), "uuid-demo");
+  assert.equal(resolveCodexSelector(sample, "missing"), "");
+});
+
+test("callMcpTool parses codex_list_threads bindings object and discoveredSessions", async () => {
+  const res = await callMcpTool(CODEX_MCP, "codex_list_threads", { limit: 3 }, 15000);
+  assert.equal(typeof res.bindings, "object");
+  assert.ok(!Array.isArray(res.bindings));
+  assert.ok(Array.isArray(res.discoveredSessions));
 });

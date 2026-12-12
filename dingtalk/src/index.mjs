@@ -113,18 +113,25 @@ async function formatListSummary() {
 
   try {
     const codex = await callMcpTool(CODEX_BRIDGE_MCP, "codex_list_threads", { limit: 6 }, 15000);
-    const bindings = codex?.bindings || [];
-    const discovered = codex?.discovered || [];
+    const bindingEntries = Object.entries(codex?.bindings || {});
+    const discovered = Array.isArray(codex?.discoveredSessions) ? codex.discoveredSessions : [];
     lines.push("", "**Codex Desktop (`/codex`)**:");
-    if (bindings.length > 0) {
-      for (const b of bindings.slice(0, 5)) {
-        lines.push(`- 绑定 \`${b.cwd}\` -> \`${b.threadId}\` (${b.label || "-"})`);
+    if (bindingEntries.length > 0) {
+      lines.push("已绑定项目:");
+      for (const [cwd, info] of bindingEntries.slice(0, 8)) {
+        const shortName = path.win32.basename(cwd) || cwd;
+        const label = info?.label ? `${info.label}` : shortName;
+        lines.push(`- \`${shortName}\` (${label}) -> \`${info?.threadId || "-"}\``);
       }
-    } else if (discovered.length > 0) {
+    }
+    if (discovered.length > 0) {
+      lines.push("近期会话:");
       for (const d of discovered.slice(0, 5)) {
-        lines.push(`- \`${d.threadName || d.cwd || "-"}\` -> \`${d.threadId}\``);
+        const name = d.threadName || path.win32.basename(d.cwd || "") || "-";
+        lines.push(`- \`${name}\` | \`${d.cwd || "-"}\` -> \`${d.threadId}\``);
       }
-    } else {
+    }
+    if (bindingEntries.length === 0 && discovered.length === 0) {
       lines.push("- （未发现活跃会话）");
     }
   } catch (err) {
