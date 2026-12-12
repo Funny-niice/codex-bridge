@@ -271,9 +271,16 @@ export function resolveCodexSelector(listResult, selector) {
 }
 
 /**
- * Call codex_ask and automatically follow up with codex_wait (up to 2 rounds) if queued.
+ * Check whether DingTalk's temporary sessionWebhook is expired (with a 60s safety buffer).
  */
-export async function askCodex(codexScriptPath, { targetSelector, message }, options = {}) {
+export function isWebhookExpired(expiredTimeMs, nowMs = Date.now(), bufferMs = 60_000) {
+  return typeof expiredTimeMs === "number" && expiredTimeMs > 0 && nowMs >= expiredTimeMs - bufferMs;
+}
+
+/**
+ * Call codex_ask and wait via codex_wait in 120s chunks (maxWaitSeconds <= 0 means wait indefinitely).
+ */
+export async function askCodex(codexScriptPath, { targetSelector, message, maxWaitSeconds = 0 }, options = {}) {
   const args = { message };
   let needShortResolve = false;
   if (targetSelector) {
@@ -298,17 +305,25 @@ export async function askCodex(codexScriptPath, { targetSelector, message }, opt
         args.threadId = threadId;
       }
 
+      const deadline = maxWaitSeconds > 0 ? Date.now() + maxWaitSeconds * 1000 : Infinity;
       let res = await call("codex_ask", args, 160000);
-      for (let round = 0; round < 2 && (res?.status === "queued" || res?.status === "timeout"); round += 1) {
-        if (!res.request_id || !res.thread_id) break;
+      while (
+        (res?.status === "queued" || res?.status === "timeout" || res?.status === "pending") &&
+        res.request_id &&
+        res.thread_id &&
+        Date.now() < deadline
+      ) {
+        const chunkSec = Number.isFinite(deadline)
+          ? Math.max(1, Math.min(120, Math.ceil((deadline - Date.now()) / 1000)))
+          : 120;
         res = await call(
           "codex_wait",
           {
             threadId: res.thread_id,
             requestId: res.request_id,
-            timeoutSeconds: 120,
+            timeoutSeconds: chunkSec,
           },
-          135000
+          (chunkSec + 15) * 1000
         );
       }
       return res;
@@ -318,9 +333,9 @@ export async function askCodex(codexScriptPath, { targetSelector, message }, opt
 }
 
 /**
- * Call agy_ask and automatically follow up with agy_wait if timed out.
+ * Call agy_ask and wait via agy_wait in 120s chunks (maxWaitSeconds <= 0 means wait indefinitely).
  */
-export async function askAntigravity(agyScriptPath, { targetSelector, message }, options = {}) {
+export async function askAntigravity(agyScriptPath, { targetSelector, message, maxWaitSeconds = 0 }, options = {}) {
   const args = { message, from: "dingtalk", timeoutSeconds: 120 };
   if (targetSelector) {
     if (/^[0-9a-f-]{32,36}$/i.test(targetSelector)) {
@@ -335,16 +350,25 @@ export async function askAntigravity(agyScriptPath, { targetSelector, message },
   return withMcpClient(
     agyScriptPath,
     async (call) => {
+      const deadline = maxWaitSeconds > 0 ? Date.now() + maxWaitSeconds * 1000 : Infinity;
       let res = await call("agy_ask", args, 135000);
-      if (res?.status === "timeout" && res.sessionId && res.requestId) {
+      while (
+        (res?.status === "timeout" || res?.status === "pending" || res?.status === "queued") &&
+        res.sessionId &&
+        res.requestId &&
+        Date.now() < deadline
+      ) {
+        const chunkSec = Number.isFinite(deadline)
+          ? Math.max(1, Math.min(120, Math.ceil((deadline - Date.now()) / 1000)))
+          : 120;
         res = await call(
           "agy_wait",
           {
             sessionId: res.sessionId,
             requestId: res.requestId,
-            timeoutSeconds: 120,
+            timeoutSeconds: chunkSec,
           },
-          135000
+          (chunkSec + 15) * 1000
         );
       }
       return res;

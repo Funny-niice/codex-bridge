@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildIndexedList, callMcpTool, extractMessageText, parseCommand, resolveCodexSelector } from "../src/router.mjs";
+import { buildIndexedList, callMcpTool, extractMessageText, isWebhookExpired, parseCommand, resolveCodexSelector } from "../src/router.mjs";
 
 const AGY_MCP = fileURLToPath(new URL("../../dist/agy-mcp-server.mjs", import.meta.url));
 const CODEX_MCP = fileURLToPath(new URL("../../dist/mcp-server.mjs", import.meta.url));
@@ -155,4 +155,11 @@ test("buildIndexedList numbers sessions and deduplicates Codex bindings from rec
   assert.deepEqual(items[0], { index: 1, target: "agy", selector: "agy-1", display: "rxjh-guaji" });
   assert.deepEqual(items[1], { index: 2, target: "codex", selector: "t-fanli", display: "fanli (fanli)" });
   assert.deepEqual(items[2], { index: 3, target: "codex", selector: "t-other", display: "新任务" });
+});
+
+test("isWebhookExpired detects expired or nearly-expired webhooks", () => {
+  assert.equal(isWebhookExpired(0, 1000), false);
+  assert.equal(isWebhookExpired(200_000, 100_000), false);
+  assert.equal(isWebhookExpired(200_000, 150_000), true);
+  assert.equal(isWebhookExpired(200_000, 250_000), true);
 });

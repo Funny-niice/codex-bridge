@@ -3,7 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { askAntigravity, askCodex, buildIndexedList, callMcpTool, extractMessageText, parseCommand } from "./router.mjs";
+import {
+  askAntigravity,
+  askCodex,
+  buildIndexedList,
+  callMcpTool,
+  extractMessageText,
+  isWebhookExpired,
+  parseCommand,
+} from "./router.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -36,6 +44,7 @@ const CLIENT_SECRET = (process.env.DINGTALK_CLIENT_SECRET || "").trim();
 const DEFAULT_TARGET = (process.env.DEFAULT_TARGET || "codex").trim().toLowerCase();
 const DEFAULT_CODEX_THREAD = (process.env.DEFAULT_CODEX_THREAD || "").trim();
 const DEFAULT_AGY_TARGET = (process.env.DEFAULT_AGY_TARGET || "").trim();
+const MAX_WAIT_SECONDS = Math.max(0, Number.parseInt(process.env.MAX_WAIT_SECONDS || "0", 10) || 0);
 const CODEX_BRIDGE_MCP = (
   process.env.CODEX_BRIDGE_MCP ||
   path.resolve(ROOT, "..", "dist", "mcp-server.mjs")
@@ -121,26 +130,92 @@ const HELP_TEXT = [
   "- 直接发消息（无前缀）：继续与当前锁定的 Agent 和会话对话",
 ].join("\n");
 
-async function replyWebhook(webhookUrl, title, markdownText) {
-  if (!webhookUrl) return;
+let cachedToken = { token: "", expiresAt: 0 };
+
+async function getOpenApiAccessToken() {
+  if (cachedToken.token && Date.now() < cachedToken.expiresAt) {
+    return cachedToken.token;
+  }
+  const res = await fetch("https://api.dingtalk.com/v1.0/oauth2/accessToken", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ appKey: CLIENT_ID, appSecret: CLIENT_SECRET }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.accessToken) {
+    throw new Error(`获取钉钉 accessToken 失败 (${res.status}): ${JSON.stringify(data)}`);
+  }
+  const expireSec = Number(data.expireIn || 7200);
+  cachedToken = {
+    token: data.accessToken,
+    expiresAt: Date.now() + Math.max(60, expireSec - 120) * 1000,
+  };
+  return cachedToken.token;
+}
+
+async function replyViaOpenApi(ctx, title, text) {
+  const token = await getOpenApiAccessToken();
+  const robotCode = ctx.robotCode || CLIENT_ID;
+  const isGroup = ctx.conversationType === "2" && ctx.conversationId;
+  const url = isGroup
+    ? "https://api.dingtalk.com/v1.0/robot/groupMessages/send"
+    : "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend";
+  const body = isGroup
+    ? {
+        robotCode,
+        openConversationId: ctx.conversationId,
+        msgKey: "sampleMarkdown",
+        msgParam: JSON.stringify({ title, text }),
+      }
+    : {
+        robotCode,
+        userIds: [ctx.senderStaffId],
+        msgKey: "sampleMarkdown",
+        msgParam: JSON.stringify({ title, text }),
+      };
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-acs-dingtalk-access-token": token,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    console.error(`[dingtalk-bridge] OpenAPI 回复失败 (${res.status}): ${errText}`);
+  }
+}
+
+async function replyMessage(ctx, title, markdownText) {
   const maxLen = 15000;
   const text =
     markdownText.length > maxLen
       ? markdownText.slice(0, maxLen) + "\n\n...(内容过长已截断)"
       : markdownText;
 
-  const res = await fetch(webhookUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      msgtype: "markdown",
-      markdown: { title, text },
-    }),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    console.error(`[dingtalk-bridge] sessionWebhook 回复失败 (${res.status}): ${errText}`);
+  if (ctx.webhook && !isWebhookExpired(ctx.webhookExpiredTime)) {
+    try {
+      const res = await fetch(ctx.webhook, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          msgtype: "markdown",
+          markdown: { title, text },
+        }),
+      });
+      if (res.ok) return;
+      const errText = await res.text().catch(() => "");
+      console.warn(`[dingtalk-bridge] sessionWebhook 回复失败 (${res.status})，切换 OpenAPI 兜底: ${errText}`);
+    } catch (err) {
+      console.warn(`[dingtalk-bridge] sessionWebhook 异常，切换 OpenAPI 兜底: ${err.message}`);
+    }
+  } else {
+    console.log("[dingtalk-bridge] sessionWebhook 已过期或缺失，使用 OpenAPI 主动推送回复...");
   }
+
+  await replyViaOpenApi(ctx, title, text);
 }
 
 async function formatListSummary(activeRoute) {
@@ -242,14 +317,21 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
   const senderStaffId = data?.senderStaffId || "";
   const senderNick = data?.senderNick || "";
   const chatKey = data?.conversationId || senderStaffId || "default";
-  const webhook = data?.sessionWebhook || "";
+  const ctx = {
+    webhook: data?.sessionWebhook || "",
+    webhookExpiredTime: Number(data?.sessionWebhookExpiredTime || 0),
+    conversationType: String(data?.conversationType || "1"),
+    conversationId: data?.conversationId || "",
+    senderStaffId,
+    robotCode: data?.robotCode || CLIENT_ID,
+  };
 
   console.log(
     `[DingTalk] msgtype=${msgtype} senderStaffId=${senderStaffId} nick=${senderNick} text=${JSON.stringify(rawText.slice(0, 80))}`
   );
 
   if (ALLOWED_SENDERS.size > 0 && !ALLOWED_SENDERS.has(senderStaffId)) {
-    await replyWebhook(webhook, "无权限", "当前账号未在 `ALLOWED_SENDER_STAFF_IDS` 白名单中。");
+    await replyMessage(ctx, "无权限", "当前账号未在 `ALLOWED_SENDER_STAFF_IDS` 白名单中。");
     return;
   }
 
@@ -258,14 +340,14 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
 
   try {
     if (cmd.kind === "help") {
-      await replyWebhook(webhook, "帮助", HELP_TEXT);
+      await replyMessage(ctx, "帮助", HELP_TEXT);
       return;
     }
 
     if (cmd.kind === "list") {
       const { summary, items } = await formatListSummary(activeRoute);
       saveLastList(chatKey, items);
-      await replyWebhook(webhook, "会话列表", summary);
+      await replyMessage(ctx, "会话列表", summary);
       return;
     }
 
@@ -273,8 +355,8 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       const list = getLastList(chatKey);
       const item = list.find((x) => x.index === cmd.index);
       if (!item) {
-        await replyWebhook(
-          webhook,
+        await replyMessage(
+          ctx,
           "未找到编号",
           `未找到编号 \`${cmd.index}\`，请先发送 \`/list\` 获取最新编号列表。`
         );
@@ -283,8 +365,8 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       saveChatRoute(chatKey, item.target, item.selector);
       const name = item.target === "agy" ? "Antigravity" : "Codex Desktop";
       if (!cmd.message) {
-        await replyWebhook(
-          webhook,
+        await replyMessage(
+          ctx,
           "已切换会话",
           `✅ 已切换到 **[${item.index}] ${name}** (\`${item.display}\`)，后续直接发消息即可持续对话。`
         );
@@ -297,8 +379,8 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     if (cmd.kind === "switch") {
       saveChatRoute(chatKey, cmd.target, cmd.selector);
       const name = cmd.target === "agy" ? "Antigravity" : "Codex Desktop";
-      await replyWebhook(
-        webhook,
+      await replyMessage(
+        ctx,
         "已切换会话",
         `✅ 已锁定当前对话目标为 **${name}** (\`${cmd.selector || "默认/自动"}\`)，后续直接发消息即可持续对话。`
       );
@@ -311,23 +393,24 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
 
     if (cmd.target === "agy") {
       const targetSelector = cmd.selector || DEFAULT_AGY_TARGET;
-      await replyWebhook(
-        webhook,
+      await replyMessage(
+        ctx,
         "处理中",
         `⏳ 已转发给 **Antigravity**${targetSelector ? ` (\`${targetSelector}\`)` : ""}，等待回复...`
       );
       const result = await askAntigravity(AGY_BRIDGE_MCP, {
         targetSelector,
         message: cmd.message,
+        maxWaitSeconds: MAX_WAIT_SECONDS,
       });
       if (result?.sessionId && !cmd.selector) {
         saveChatRoute(chatKey, "agy", result.sessionId);
       }
       if (result?.status === "completed") {
-        await replyWebhook(webhook, "Antigravity 回复", result.reply || "（空回复）");
+        await replyMessage(ctx, "Antigravity 回复", result.reply || "（空回复）");
       } else {
-        await replyWebhook(
-          webhook,
+        await replyMessage(
+          ctx,
           "Antigravity 状态",
           `状态：\`${result?.status || "unknown"}\`\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\``
         );
@@ -336,30 +419,31 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     }
 
     const targetSelector = cmd.selector || DEFAULT_CODEX_THREAD;
-    await replyWebhook(
-      webhook,
+    await replyMessage(
+      ctx,
       "处理中",
       `⏳ 已转发给 **Codex Desktop**${targetSelector ? ` (\`${targetSelector}\`)` : ""}，等待回复...`
     );
     const result = await askCodex(CODEX_BRIDGE_MCP, {
       targetSelector,
       message: cmd.message,
+      maxWaitSeconds: MAX_WAIT_SECONDS,
     });
     if (result?.thread_id && !cmd.selector) {
       saveChatRoute(chatKey, "codex", result.thread_id);
     }
     if (result?.status === "completed") {
-      await replyWebhook(webhook, "Codex 回复", result.reply || "（空回复）");
+      await replyMessage(ctx, "Codex 回复", result.reply || "（空回复）");
     } else {
-      await replyWebhook(
-        webhook,
+      await replyMessage(
+        ctx,
         "Codex 状态",
         `状态：\`${result?.status || "unknown"}\`\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\``
       );
     }
   } catch (err) {
     console.error("[dingtalk-bridge] 处理消息失败:", err);
-    await replyWebhook(webhook, "执行出错", `❌ ${err.message || String(err)}`);
+    await replyMessage(ctx, "执行出错", `❌ ${err.message || String(err)}`);
   }
 });
 
