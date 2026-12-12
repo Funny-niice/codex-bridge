@@ -85,7 +85,8 @@ export function extensionFromContentType(contentType) {
 export function parseCommand(rawText, activeRoute = {}) {
   const activeTarget = activeRoute?.target === "agy" ? "agy" : "codex";
   const activeSelector = typeof activeRoute?.selector === "string" ? activeRoute.selector : "";
-  const text = String(rawText ?? "").trim();
+  // DingTalk input methods often send a full-width slash; treat it as "/".
+  const text = String(rawText ?? "").trim().replace(/^／/, "/");
   if (!text) {
     return { kind: "help" };
   }
@@ -94,11 +95,12 @@ export function parseCommand(rawText, activeRoute = {}) {
   if (lower === "/help" || lower === "help" || lower === "帮助") {
     return { kind: "help" };
   }
-  if (lower === "/list" || lower === "/status" || lower === "list") {
+  if (lower === "/list" || lower === "/status" || lower === "list" || lower === "status") {
     return { kind: "list" };
   }
 
-  const useMatch = /^\/use\s+(\d+)(?:\s+([\s\S]*))?$/i.exec(text);
+  // `use N` is also accepted without the slash, which some DingTalk clients drop.
+  const useMatch = /^\/?use\s+(\d+)(?:\s+([\s\S]*))?$/i.exec(text);
   if (useMatch) {
     return {
       kind: "use",

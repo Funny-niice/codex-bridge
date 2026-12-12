@@ -151,6 +151,10 @@ test("extractMessageText and #target selector support richText and audio message
   });
 
   assert.deepEqual(parseCommand("/use 2"), { kind: "use", index: 2, message: "" });
+  assert.deepEqual(parseCommand("use 1 hello"), { kind: "use", index: 1, message: "hello" });
+  assert.deepEqual(parseCommand("／use 3"), { kind: "use", index: 3, message: "" });
+  assert.deepEqual(parseCommand("／list"), { kind: "list" });
+  assert.equal(parseCommand("user 1 hello", { target: "codex" }).kind, "ask");
   assert.deepEqual(parseCommand("/use 3 帮我看看"), { kind: "use", index: 3, message: "帮我看看" });
 });
 
