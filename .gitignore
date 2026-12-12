@@ -13,3 +13,4 @@ Thumbs.db
 dingtalk/.env
 dingtalk/.state.json
 dingtalk/node_modules/
+dingtalk/uploads/

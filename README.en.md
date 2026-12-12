@@ -6,7 +6,7 @@ Zero-dependency local MCP plugin for **Google Antigravity** to collaborate direc
 
 ## Features
 
-- **Optional DingTalk Stream Gateway (`v1.4.0`)**: Built-in `dingtalk/` gateway (WebSocket long-connection, no public IP required) so you can message both Codex Desktop (`/codex`) and Antigravity live windows (`/agy`) from DingTalk on mobile/desktop.
+- **Cross-Machine & DingTalk Image Transfer (`v1.5.0`)**: `codex_ask` and `agy_ask` accept `images` (`dataBase64` / `path`) to materialize images directly on the receiver machine over MCP/SSH; the DingTalk gateway also downloads incoming DM/rich-text images and forwards their local paths.
 - **Bidirectional Mode: Codex → Antigravity Live-Window Inbox (`v1.3.0`)**: Adds `agy-mcp-server.mjs` and the `/agy-inbox` skill so Codex Desktop can call `agy_ask` to message an open Antigravity live window with **zero idle LLM token consumption**, targeting by `sessionId` / `cwd` / `label` locally or over Tailscale SSH.
 - **Remote SSH Passthrough (`v1.2.1`)**: Run Antigravity (Machine A) and Codex Desktop (Machine B) on separate Windows machines over Tailscale/LAN. With `--ssh-target <user>@<tailscale-ip>` (or `CODEX_BRIDGE_SSH_TARGET`) and `dist/run.cmd` (auto-detecting bundled `dist/node.exe`, `%ProgramFiles%\nodejs\node.exe`, or `node`), `wait_command` (including `--wait` timeout follow-ups) automatically preserves `ssh -o BatchMode=yes` and `--ssh-target` for non-blocking remote background waits.
 - **Non-Blocking Chat While Waiting (`v1.1.0`)**:
@@ -113,4 +113,4 @@ Connects mobile/desktop DingTalk to both Codex Desktop and Antigravity live wind
 
 1. Copy `dingtalk/.env.example` to `dingtalk/.env` and fill in `DINGTALK_CLIENT_ID` and `DINGTALK_CLIENT_SECRET`.
 2. Double-click `dingtalk\start.cmd` (runs `npm install` automatically on first launch).
-3. DingTalk commands: `/list`, `/codex <prompt>`, `/agy <prompt>`, `/help`.
+3. DingTalk commands: `/list`, `/codex <prompt>`, `/agy <prompt>`, `/help` (also supports sending images directly in DM or rich-text messages).

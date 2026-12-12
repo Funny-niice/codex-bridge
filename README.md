@@ -8,7 +8,7 @@
 
 ## 核心特性
 
-- **可选钉钉 Stream 网关（`v1.4.0`）**：内置 `dingtalk/` 轻量网关（WebSocket 长连接，无需公网 IP），可把手机/电脑钉钉消息同时转发给 Codex Desktop（`/codex`）和 Antigravity 活窗口（`/agy`）。
+- **跨机传图与钉钉传图（`v1.5.0`）**：`codex_ask` 与 `agy_ask` 支持 `images`（`dataBase64` / `path`）将图片经由现有 MCP/SSH 通道自动落盘到接收端本机再附带路径；钉钉网关支持接收单聊图片及富文本内嵌图片并自动下载转发给目标 Agent。
 - **双向通信：Codex → Antigravity 活窗口收件箱（`v1.3.0`）**：新增 `agy-mcp-server.mjs` 与 `/agy-inbox` Skill，支持从 Codex 桌面端通过 `agy_ask` 主动向 Antigravity 正在打开的活窗口发消息并等待回复；闲置监听期间 **0 Token 消耗**，支持按 `sessionId` / `cwd` / `label` 精准路由，同时兼容本机与 Tailscale SSH 跨机调用。
 - **跨电脑 SSH 透传（`v1.2.1`）**：支持 Antigravity（A 机）与 Codex 桌面端（B 机）分离部署（如通过 Tailscale 组网）。通过 `--ssh-target <user>@<tailscale-ip>`（或环境变量 `CODEX_BRIDGE_SSH_TARGET`）与内置 `dist/run.cmd`（自动探测同目录 `dist/node.exe`、`%ProgramFiles%\nodejs\node.exe` 或全局 `node`），`wait_command`（含 `--wait` 超时续等）会自动附带 `ssh -o BatchMode=yes` 与 `--ssh-target` 前缀，实现跨机后台无阻塞等待。
 - **边等边聊 + 自动唤醒（`v1.1.0`）**：
@@ -143,3 +143,4 @@ git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gem
    - `/codex <问题>` 或 `/codex @<threadId|路径> <问题>`
    - `/agy <问题>` 或 `/agy @<label|cwd|sessionId> <问题>`
    - `/help`：查看帮助
+   - 支持在私聊直接发图片（或图文混排），网关会自动下载并把本机图片路径附带转给当前锁定的 Agent。

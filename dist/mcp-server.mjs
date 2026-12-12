@@ -197,6 +197,43 @@ async function resolveCodexExe(forceRefresh = false) {
   return cachedCodexExe;
 }
 
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]);
+
+function materializeImages(images, uploadDir) {
+  if (!Array.isArray(images) || images.length === 0) return [];
+  const savedPaths = [];
+  for (const item of images.slice(0, 10)) {
+    if (!item || typeof item !== "object") continue;
+    if (typeof item.dataBase64 === "string" && item.dataBase64.trim()) {
+      const cleaned = item.dataBase64.trim().replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
+      const buf = Buffer.from(cleaned, "base64");
+      if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) {
+        throw new Error(`Image size out of range (1B..10MiB): got ${buf.length} bytes`);
+      }
+      const rawName = path.basename(String(item.name || "image.png")).replace(/[^A-Za-z0-9._-]+/g, "_");
+      const ext = path.extname(rawName).toLowerCase();
+      const safeName = ALLOWED_IMAGE_EXTS.has(ext) ? rawName : `${rawName || "image"}.png`;
+      fs.mkdirSync(uploadDir, { recursive: true });
+      const outPath = path.join(uploadDir, `${Date.now()}_${crypto.randomBytes(3).toString("hex")}_${safeName}`);
+      fs.writeFileSync(outPath, buf);
+      savedPaths.push(outPath);
+    } else if (typeof item.path === "string" && item.path.trim() && fs.existsSync(item.path.trim())) {
+      savedPaths.push(path.resolve(item.path.trim()));
+    }
+  }
+  return savedPaths;
+}
+
+function appendImagePathsToMessage(message, imagePaths) {
+  if (!imagePaths || imagePaths.length === 0) return message;
+  const block = [
+    "[Attached image files (saved locally on this machine; inspect them directly)]",
+    ...imagePaths.map((p) => `- ${p}`),
+  ].join("\n");
+  return `${message}\n\n${block}`;
+}
+
 async function enqueueMessage(threadId, requestId, message) {
   const markedMessage = `[Antigravity request: ${requestId}]\n${message}`;
   let exe = await resolveCodexExe(false);
@@ -644,6 +681,19 @@ const TOOLS = [
           type: "string",
           description: "The prompt/task to send to Codex Desktop.",
         },
+        images: {
+          type: "array",
+          description:
+            "Optional image attachments ({ name?, dataBase64?, path? }, max 10, <=10MiB each). Use dataBase64 for cross-machine SSH transfers.",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              dataBase64: { type: "string" },
+              path: { type: "string" },
+            },
+          },
+        },
         timeoutSeconds: {
           type: "number",
           description:
@@ -864,8 +914,10 @@ async function handleToolCall(name, args = {}) {
 
     const requestId = crypto.randomUUID();
     const timeoutSeconds = clampTimeout(args.timeoutSeconds, 3);
+    const imagePaths = materializeImages(args.images, path.join(getCodexHome(), "bridge-uploads"));
+    const finalMessage = appendImagePathsToMessage(args.message, imagePaths);
 
-    await enqueueMessage(tid, requestId, args.message);
+    await enqueueMessage(tid, requestId, finalMessage);
     pendingRequests.set(tid, {
       requestId,
       threadId: tid,

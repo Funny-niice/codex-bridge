@@ -22,6 +22,39 @@ export function extractMessageText(data) {
 }
 
 /**
+ * Extract unique image downloadCodes from DingTalk picture or richText payloads.
+ */
+export function extractImageDownloadCodes(data) {
+  const codes = [];
+  const seen = new Set();
+  const add = (val) => {
+    if (typeof val === "string" && val.trim() && !seen.has(val.trim())) {
+      seen.add(val.trim());
+      codes.push(val.trim());
+    }
+  };
+  if (data?.content?.downloadCode) {
+    add(data.content.downloadCode);
+  }
+  if (Array.isArray(data?.content?.richText)) {
+    for (const item of data.content.richText) {
+      add(item?.downloadCode);
+      add(item?.pictureDownloadCode);
+    }
+  }
+  return codes;
+}
+
+export function extensionFromContentType(contentType) {
+  const ct = String(contentType || "").toLowerCase();
+  if (ct.includes("jpeg") || ct.includes("jpg")) return ".jpg";
+  if (ct.includes("webp")) return ".webp";
+  if (ct.includes("gif")) return ".gif";
+  if (ct.includes("bmp")) return ".bmp";
+  return ".png";
+}
+
+/**
  * Parse incoming DingTalk message text into a structured routing command.
  * Keeps sticky activeRoute ({ target, selector }) until explicitly switched.
  */

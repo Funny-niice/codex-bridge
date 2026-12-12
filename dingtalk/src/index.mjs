@@ -8,10 +8,13 @@ import {
   askCodex,
   buildIndexedList,
   callMcpTool,
+  extensionFromContentType,
+  extractImageDownloadCodes,
   extractMessageText,
   isWebhookExpired,
   parseCommand,
 } from "./router.mjs";
+import crypto from "node:crypto";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -188,6 +191,34 @@ async function replyViaOpenApi(ctx, title, text) {
   }
 }
 
+async function downloadDingTalkImage(downloadCode, robotCode) {
+  const token = await getOpenApiAccessToken();
+  const dlRes = await fetch("https://api.dingtalk.com/v1.0/robot/messageFiles/download", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-acs-dingtalk-access-token": token,
+    },
+    body: JSON.stringify({ downloadCode, robotCode: robotCode || CLIENT_ID }),
+  });
+  const dlData = await dlRes.json().catch(() => ({}));
+  if (!dlRes.ok || !dlData?.downloadUrl) {
+    throw new Error(`获取钉钉图片下载链接失败 (${dlRes.status}): ${JSON.stringify(dlData)}`);
+  }
+
+  const fileRes = await fetch(dlData.downloadUrl);
+  if (!fileRes.ok) {
+    throw new Error(`下载钉钉图片失败 (${fileRes.status})`);
+  }
+  const buf = Buffer.from(await fileRes.arrayBuffer());
+  const ext = extensionFromContentType(fileRes.headers.get("content-type"));
+  const uploadDir = path.join(ROOT, "uploads");
+  fs.mkdirSync(uploadDir, { recursive: true });
+  const filePath = path.join(uploadDir, `${Date.now()}_${crypto.randomBytes(3).toString("hex")}${ext}`);
+  fs.writeFileSync(filePath, buf);
+  return filePath;
+}
+
 async function replyMessage(ctx, title, markdownText) {
   const maxLen = 15000;
   const text =
@@ -313,6 +344,7 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
   }
 
   const rawText = extractMessageText(data);
+  const downloadCodes = extractImageDownloadCodes(data);
   const msgtype = data?.msgtype || "unknown";
   const senderStaffId = data?.senderStaffId || "";
   const senderNick = data?.senderNick || "";
@@ -327,7 +359,7 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
   };
 
   console.log(
-    `[DingTalk] msgtype=${msgtype} senderStaffId=${senderStaffId} nick=${senderNick} text=${JSON.stringify(rawText.slice(0, 80))}`
+    `[DingTalk] msgtype=${msgtype} images=${downloadCodes.length} senderStaffId=${senderStaffId} nick=${senderNick} text=${JSON.stringify(rawText.slice(0, 80))}`
   );
 
   if (ALLOWED_SENDERS.size > 0 && !ALLOWED_SENDERS.has(senderStaffId)) {
@@ -336,9 +368,21 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
   }
 
   const activeRoute = getActiveRoute(chatKey);
-  const cmd = parseCommand(rawText, activeRoute);
+  const effectiveText = rawText || (downloadCodes.length > 0 ? "请查看并分析这些图片" : "");
+  const cmd = parseCommand(effectiveText, activeRoute);
 
   try {
+    let imagePaths = [];
+    if (downloadCodes.length > 0 && (cmd.kind === "ask" || cmd.kind === "use")) {
+      for (const code of downloadCodes.slice(0, 10)) {
+        imagePaths.push(await downloadDingTalkImage(code, ctx.robotCode));
+      }
+    }
+    const appendImages = (msg) => {
+      if (imagePaths.length === 0) return msg;
+      const base = msg || "请查看并分析这些图片";
+      return `${base}\n\n[Attached image files (saved locally on this machine; inspect them directly)]\n${imagePaths.map((p) => `- ${p}`).join("\n")}`;
+    };
     if (cmd.kind === "help") {
       await replyMessage(ctx, "帮助", HELP_TEXT);
       return;
@@ -400,7 +444,7 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       );
       const result = await askAntigravity(AGY_BRIDGE_MCP, {
         targetSelector,
-        message: cmd.message,
+        message: appendImages(cmd.message),
         maxWaitSeconds: MAX_WAIT_SECONDS,
       });
       if (result?.sessionId && !cmd.selector) {
@@ -426,7 +470,7 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     );
     const result = await askCodex(CODEX_BRIDGE_MCP, {
       targetSelector,
-      message: cmd.message,
+      message: appendImages(cmd.message),
       maxWaitSeconds: MAX_WAIT_SECONDS,
     });
     if (result?.thread_id && !cmd.selector) {

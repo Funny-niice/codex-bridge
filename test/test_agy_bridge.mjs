@@ -325,3 +325,55 @@ test("async callbackCodexThread returns queued quickly and invokes codex queue o
   assert.match(capturedArgs[4], /cb-demo/);
   assert.match(capturedArgs[4], /异步任务完成：全部测试通过/);
 });
+
+test("agy_ask materializes base64 images on receiver machine and appends local path", async (t) => {
+  const bridgeDir = makeTempDir();
+  const env = { AGY_BRIDGE_DIR: bridgeDir };
+  const sessionId = "conv-img-1";
+
+  const listener = spawn(
+    process.execPath,
+    [SERVER_PATH, "--listen", "--session", sessionId, "--label", "img-demo"],
+    { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] }
+  );
+  let listenerStdout = "";
+  listener.stdout.on("data", (d) => (listenerStdout += d.toString("utf8")));
+  const listenerExit = new Promise((resolve) => listener.on("exit", resolve));
+
+  const client = new McpClient(env);
+  t.after(() => {
+    client.close();
+    if (listener.exitCode === null) listener.kill();
+    fs.rmSync(bridgeDir, { recursive: true, force: true });
+  });
+
+  await client.request("initialize", {});
+  await waitUntil(async () => {
+    const r = await client.request("tools/call", { name: "agy_list_sessions", arguments: {} });
+    const parsed = JSON.parse(r.content[0].text);
+    return parsed.sessions.some((s) => s.sessionId === sessionId && s.effectiveStatus === "listening");
+  });
+
+  const onePxPngBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0ioAAAAASUVORK5CYII=";
+  await client.request("tools/call", {
+    name: "agy_ask",
+    arguments: {
+      sessionId,
+      message: "请看图",
+      images: [{ name: "snap.png", dataBase64: onePxPngBase64 }],
+      timeoutSeconds: 0,
+    },
+  });
+
+  assert.equal(await listenerExit, 0);
+  const wakeup = JSON.parse(listenerStdout);
+  assert.match(wakeup.message, /请看图/);
+  assert.match(wakeup.message, /Attached image files/);
+  assert.match(wakeup.message, /snap\.png/);
+
+  const uploadDir = path.join(bridgeDir, "uploads");
+  const files = fs.readdirSync(uploadDir);
+  assert.equal(files.length, 1);
+  assert.ok(files[0].endsWith("_snap.png"));
+});

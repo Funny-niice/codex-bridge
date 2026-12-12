@@ -4,7 +4,16 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildIndexedList, callMcpTool, extractMessageText, isWebhookExpired, parseCommand, resolveCodexSelector } from "../src/router.mjs";
+import {
+  buildIndexedList,
+  callMcpTool,
+  extensionFromContentType,
+  extractImageDownloadCodes,
+  extractMessageText,
+  isWebhookExpired,
+  parseCommand,
+  resolveCodexSelector,
+} from "../src/router.mjs";
 
 const AGY_MCP = fileURLToPath(new URL("../../dist/agy-mcp-server.mjs", import.meta.url));
 const CODEX_MCP = fileURLToPath(new URL("../../dist/mcp-server.mjs", import.meta.url));
@@ -162,4 +171,27 @@ test("isWebhookExpired detects expired or nearly-expired webhooks", () => {
   assert.equal(isWebhookExpired(200_000, 100_000), false);
   assert.equal(isWebhookExpired(200_000, 150_000), true);
   assert.equal(isWebhookExpired(200_000, 250_000), true);
+});
+
+test("extractImageDownloadCodes handles picture and richText payloads", () => {
+  assert.deepEqual(
+    extractImageDownloadCodes({ msgtype: "picture", content: { downloadCode: "code-1" } }),
+    ["code-1"]
+  );
+  assert.deepEqual(
+    extractImageDownloadCodes({
+      msgtype: "richText",
+      content: {
+        richText: [
+          { text: "看看报错" },
+          { downloadCode: "code-2" },
+          { pictureDownloadCode: "code-3" },
+          { downloadCode: "code-2" },
+        ],
+      },
+    }),
+    ["code-2", "code-3"]
+  );
+  assert.equal(extensionFromContentType("image/jpeg"), ".jpg");
+  assert.equal(extensionFromContentType("image/webp"), ".webp");
 });
