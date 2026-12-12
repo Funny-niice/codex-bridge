@@ -57,6 +57,7 @@ const AGY_BRIDGE_MCP = (
   path.resolve(ROOT, "..", "dist", "agy-mcp-server.mjs")
 ).trim();
 
+const ALLOW_ALL_SENDERS = process.env.ALLOW_ALL_SENDERS?.trim().toLowerCase() === "true";
 const ALLOWED_SENDERS = new Set(
   (process.env.ALLOWED_SENDER_STAFF_IDS || "")
     .split(",")
@@ -84,6 +85,12 @@ function loadChatRoutes() {
   }
 }
 
+function saveChatRoutes(routes) {
+  const tmp = `${STATE_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(routes, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, STATE_FILE);
+}
+
 function saveChatRoute(chatKey, target, selector) {
   const routes = loadChatRoutes();
   const prev = routes[chatKey] || {};
@@ -93,7 +100,7 @@ function saveChatRoute(chatKey, target, selector) {
     selector: selector || "",
     updatedAt: new Date().toISOString(),
   };
-  fs.writeFileSync(STATE_FILE, JSON.stringify(routes, null, 2) + "\n", "utf8");
+  saveChatRoutes(routes);
 }
 
 function saveLastList(chatKey, items) {
@@ -104,7 +111,7 @@ function saveLastList(chatKey, items) {
     lastList: items,
     listUpdatedAt: new Date().toISOString(),
   };
-  fs.writeFileSync(STATE_FILE, JSON.stringify(routes, null, 2) + "\n", "utf8");
+  saveChatRoutes(routes);
 }
 
 function getLastList(chatKey) {
@@ -362,16 +369,16 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     `[DingTalk] msgtype=${msgtype} images=${downloadCodes.length} senderStaffId=${senderStaffId} nick=${senderNick} text=${JSON.stringify(rawText.slice(0, 80))}`
   );
 
-  if (ALLOWED_SENDERS.size > 0 && !ALLOWED_SENDERS.has(senderStaffId)) {
-    await replyMessage(ctx, "无权限", "当前账号未在 `ALLOWED_SENDER_STAFF_IDS` 白名单中。");
-    return;
-  }
-
-  const activeRoute = getActiveRoute(chatKey);
-  const effectiveText = rawText || (downloadCodes.length > 0 ? "请查看并分析这些图片" : "");
-  const cmd = parseCommand(effectiveText, activeRoute);
-
   try {
+    if (ALLOWED_SENDERS.size ? !ALLOWED_SENDERS.has(senderStaffId) : !ALLOW_ALL_SENDERS) {
+      console.warn(`[dingtalk-bridge] 拒绝访问 senderStaffId=${senderStaffId}`);
+      await replyMessage(ctx, "无权限", "请管理员将 senderStaffId 加入 .env 的 ALLOWED_SENDER_STAFF_IDS 并重启网关。");
+      return;
+    }
+
+    const activeRoute = getActiveRoute(chatKey);
+    const effectiveText = rawText || (downloadCodes.length > 0 ? "请查看并分析这些图片" : "");
+    const cmd = parseCommand(effectiveText, activeRoute);
     let imagePaths = [];
     if (downloadCodes.length > 0 && (cmd.kind === "ask" || cmd.kind === "use")) {
       for (const code of downloadCodes.slice(0, 10)) {
@@ -487,7 +494,11 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     }
   } catch (err) {
     console.error("[dingtalk-bridge] 处理消息失败:", err);
-    await replyMessage(ctx, "执行出错", `❌ ${err.message || String(err)}`);
+    try {
+      await replyMessage(ctx, "执行出错", `❌ ${err.message || String(err)}`);
+    } catch (replyErr) {
+      console.error("[dingtalk-bridge] 发送错误提示失败:", replyErr);
+    }
   }
 });
 

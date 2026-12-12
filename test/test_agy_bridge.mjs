@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -376,4 +377,77 @@ test("agy_ask materializes base64 images on receiver machine and appends local p
   const files = fs.readdirSync(uploadDir);
   assert.equal(files.length, 1);
   assert.ok(files[0].endsWith("_snap.png"));
+});
+
+test("Codex wait skips a broken JSONL line without losing the turn", (t) => {
+  const home = makeTempDir();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const thread = randomUUID();
+  const request = randomUUID();
+  const sessions = path.join(home, "sessions");
+  fs.mkdirSync(sessions);
+  const records = [
+    JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: "one" } }),
+    JSON.stringify({ type: "response_item", payload: { type: "message", role: "user",
+      content: [{ type: "input_text", text: `[Antigravity request: ${request}]` }] } }),
+    "{broken",
+    JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: "ok" } }),
+  ];
+  fs.writeFileSync(path.join(sessions, thread + ".jsonl"), records.join("\n") + "\n");
+  const output = execFileSync(process.execPath, [
+    path.join(path.dirname(SERVER_PATH), "mcp-server.mjs"), "--wait",
+    "--thread", thread, "--request-id", request, "--timeout", "0",
+  ], { env: { ...process.env, CODEX_HOME: home } });
+  assert.equal(JSON.parse(output).reply, "ok");
+});
+
+test("legacy 500-ID cursor migrates to byte offsets without replay", (t) => {
+  const root = makeTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "queues", "demo");
+  fs.mkdirSync(dir, { recursive: true });
+  const rows = Array.from({ length: 503 }, (_, i) => ({ requestId: String(i), message: "中文".repeat(40) }));
+  const lines = rows.map((row) => JSON.stringify(row) + "\r\n");
+  fs.writeFileSync(path.join(dir, "inbox.jsonl"), lines.join(""));
+  const cursor = path.join(dir, "cursor.json");
+  fs.writeFileSync(cursor, JSON.stringify({ processedIds: rows.slice(1, 501).map(r => r.requestId) }));
+  for (const i of [501, 502]) {
+    const output = execFileSync(process.execPath, [SERVER_PATH, "--listen", "--session", "demo"], {
+      env: { ...process.env, AGY_BRIDGE_DIR: root }, timeout: 5000,
+    });
+    assert.equal(JSON.parse(output).requestId, String(i));
+    assert.deepEqual(JSON.parse(fs.readFileSync(cursor)), {
+      offset: Buffer.byteLength(lines.slice(0, i + 1).join("")),
+    });
+  }
+});
+
+test("fast replies stay synchronous and zero-wait replies trigger one callback", async (t) => {
+  const root = makeTempDir();
+  const env = { AGY_BRIDGE_DIR: root, CODEX_EXE: path.join(root, "stub.mjs") };
+  const client = new McpClient(env);
+  t.after(() => {
+    client.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const sessionId = "quick";
+  fs.writeFileSync(path.join(root, "sessions.json"), JSON.stringify({
+    quick: { sessionId, status: "busy", lastSeenAt: new Date().toISOString() },
+  }));
+  fs.writeFileSync(env.CODEX_EXE, 'console.log("sent");');
+  const inbox = path.join(root, "queues", sessionId, "inbox.jsonl");
+  const ask = (timeoutSeconds) => client.request("tools/call", {
+    name: "agy_ask", arguments: { sessionId, timeoutSeconds, message: "hi", callbackCodexThread: randomUUID() },
+  }).then(res => JSON.parse(res.content[0].text));
+  const reply = async (id) => {
+    const res = await runCli(["--reply", "--session", sessionId, "--request", id, "--message", "ok"], env);
+    return JSON.parse(res.stdout).callback;
+  };
+  const fast = ask(5);
+  await waitUntil(() => fs.existsSync(inbox) && fs.readFileSync(inbox, "utf8").endsWith("\n"));
+  assert.equal(await reply(JSON.parse(fs.readFileSync(inbox)).requestId), undefined);
+  assert.equal((await fast).status, "completed");
+  const queued = await ask(0);
+  assert.equal(queued.status, "queued");
+  assert.equal((await reply(queued.requestId)).ok, true);
 });

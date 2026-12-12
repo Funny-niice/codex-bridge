@@ -79,7 +79,7 @@ function buildWaitCommand(threadId, requestId, timeoutSeconds = 600) {
   if (sshTarget) {
     const runCmdPath = path.join(__dirname, "run.cmd");
     if (process.platform === "win32" && fs.existsSync(runCmdPath)) {
-      return `ssh -o BatchMode=yes ${sshTarget} ${runCmdPath} --ssh-target ${sshTarget} --wait --thread ${threadId} --request-id ${requestId} --timeout ${timeoutSeconds}`;
+      return `ssh -o BatchMode=yes ${sshTarget} "${runCmdPath}" --ssh-target ${sshTarget} --wait --thread ${threadId} --request-id ${requestId} --timeout ${timeoutSeconds}`;
     }
     return `ssh -o BatchMode=yes ${sshTarget} node "${__filename}" --ssh-target ${sshTarget} --wait --thread ${threadId} --request-id ${requestId} --timeout ${timeoutSeconds}`;
   }
@@ -219,7 +219,11 @@ function materializeImages(images, uploadDir) {
       fs.writeFileSync(outPath, buf);
       savedPaths.push(outPath);
     } else if (typeof item.path === "string" && item.path.trim() && fs.existsSync(item.path.trim())) {
-      savedPaths.push(path.resolve(item.path.trim()));
+      const imagePath = path.resolve(item.path.trim());
+      if (!ALLOWED_IMAGE_EXTS.has(path.extname(imagePath).toLowerCase())) {
+        throw new Error("Unsupported image file extension");
+      }
+      savedPaths.push(imagePath);
     }
   }
   return savedPaths;
@@ -576,7 +580,12 @@ async function waitForReply(filePath, tracker, timeoutSeconds) {
             const lineStr = combined.subarray(lineStart, i).toString("utf8").trim();
             lineStart = i + 1;
             if (lineStr) {
-              const rec = JSON.parse(lineStr);
+              let rec;
+              try {
+                rec = JSON.parse(lineStr);
+              } catch {
+                continue;
+              }
               const res = tracker.feed(rec);
               if (res) return res;
             }

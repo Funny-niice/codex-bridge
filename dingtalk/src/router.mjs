@@ -329,9 +329,12 @@ export async function askCodex(codexScriptPath, { targetSelector, message, maxWa
   return withMcpClient(
     codexScriptPath,
     async (call) => {
-      if (needShortResolve) {
+      if (!targetSelector || needShortResolve) {
         const listed = await call("codex_list_threads", { limit: 20 }, 15000);
-        const threadId = resolveCodexSelector(listed, targetSelector);
+        const threadId = targetSelector
+          ? resolveCodexSelector(listed, targetSelector)
+          : Object.values(listed.bindings || {})[0]?.threadId || listed.discoveredSessions?.[0]?.threadId;
+        if (!threadId && !targetSelector) throw new Error("请先发 /list 或配置 DEFAULT_CODEX_THREAD");
         if (!threadId) {
           throw new Error(`未找到名为 "${targetSelector}" 的 Codex 会话，请先发 /list 查看可用线程。`);
         }

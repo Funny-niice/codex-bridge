@@ -20,7 +20,9 @@ cd D:\CodexProject\_shared\dingtalk-bridge
 npm start
 ```
 
-首次在钉钉里发一条消息后，控制台会打印你的 `senderStaffId=...`，建议填进 `.env` 的 `ALLOWED_SENDER_STAFF_IDS` 限制仅自己可用。
+默认拒绝所有人。首次发消息后，从控制台复制 `senderStaffId`，填入 `.env` 的 `ALLOWED_SENDER_STAFF_IDS`（多个 ID 用英文逗号分隔），重启网关。
+
+仅当白名单为空且显式设置 `ALLOW_ALL_SENDERS=true` 时，所有能联系机器人的人都可查看会话、派发任务。白名单非空时始终以名单为准。
 
 ## 3. 钉钉指令
 

@@ -32,7 +32,15 @@ function atomicWriteJson(filePath, data) {
   ensureDir(path.dirname(filePath));
   const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + "\n", "utf8");
-  fs.renameSync(tmpPath, filePath);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return fs.renameSync(tmpPath, filePath);
+    } catch (err) {
+      // Windows can briefly deny replacement while another process reads the file.
+      if (process.platform !== "win32" || err.code !== "EPERM" || attempt >= 3) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
 }
 
 function readJsonSafe(filePath, fallback) {
@@ -112,7 +120,7 @@ function listSessionsWithStatus() {
 
 function normalizeCwd(p) {
   if (!p) return "";
-  return String(p).replace(/[\\/]+$/, "").toLowerCase();
+  return path.resolve(String(p).trim()).replace(/[\\/]+$/, "").toLowerCase();
 }
 
 function resolveSession({ sessionId, cwd, label }) {
@@ -237,7 +245,11 @@ function materializeImages(images, uploadDir) {
       fs.writeFileSync(outPath, buf);
       savedPaths.push(outPath);
     } else if (typeof item.path === "string" && item.path.trim() && fs.existsSync(item.path.trim())) {
-      savedPaths.push(path.resolve(item.path.trim()));
+      const imagePath = path.resolve(item.path.trim());
+      if (!ALLOWED_IMAGE_EXTS.has(path.extname(imagePath).toLowerCase())) {
+        throw new Error("Unsupported image file extension");
+      }
+      savedPaths.push(imagePath);
     }
   }
   return savedPaths;
@@ -283,28 +295,32 @@ function resolveCodexExe() {
   return "codex";
 }
 
-function getCallbacksFile(sessionId) {
-  return path.join(getQueueDir(sessionId), "callbacks.json");
-}
-
-function saveCallback(sessionId, requestId, info) {
-  const filePath = getCallbacksFile(sessionId);
-  const all = readJsonSafe(filePath, {});
-  const next = all && typeof all === "object" && !Array.isArray(all) ? { ...all } : {};
-  next[requestId] = info;
-  atomicWriteJson(filePath, next);
+function callbackPath(sessionId, requestId) {
+  return path.join(getQueueDir(sessionId), `callback-${safeId(requestId)}.json`);
 }
 
 function popCallback(sessionId, requestId) {
-  const filePath = getCallbacksFile(sessionId);
-  const all = readJsonSafe(filePath, {});
-  if (!all || typeof all !== "object" || Array.isArray(all) || !all[requestId]) {
-    return null;
+  // Only the process that removes the file owns delivery at the timeout boundary.
+  const pending = callbackPath(sessionId, requestId);
+  const info = readJsonSafe(pending, null);
+  if (info) {
+    try {
+      fs.unlinkSync(pending);
+      return info;
+    } catch (err) {
+      if (err.code === "ENOENT") return null;
+      throw err;
+    }
   }
-  const info = all[requestId];
+
+  // Honor requests queued before the upgrade.
+  const filePath = path.join(getQueueDir(sessionId), "callbacks.json");
+  const all = readJsonSafe(filePath, {});
+  const legacy = all?.[requestId];
+  if (!legacy) return null;
   delete all[requestId];
   atomicWriteJson(filePath, all);
-  return info;
+  return legacy;
 }
 
 // ---------------- CLI modes ----------------
@@ -330,15 +346,52 @@ function parseCliArgs(argv) {
   return flags;
 }
 
-function loadCursor(queueDir) {
-  const data = readJsonSafe(path.join(queueDir, "cursor.json"), { processedIds: [] });
-  const ids = Array.isArray(data?.processedIds) ? data.processedIds.map(String) : [];
-  return new Set(ids);
+function* inboxRecords(inboxPath, offset) {
+  if (!fs.existsSync(inboxPath) || fs.statSync(inboxPath).size <= offset) return;
+  const fd = fs.openSync(inboxPath, "r");
+  try {
+    const buf = Buffer.alloc(65536);
+    let position = offset;
+    let tail = Buffer.alloc(0);
+    while (true) {
+      const count = fs.readSync(fd, buf, 0, buf.length, position);
+      if (!count) return;
+      const bytes = Buffer.concat([tail, buf.subarray(0, count)]);
+      const base = position - tail.length;
+      position += count;
+      let start = 0;
+      let end;
+      while ((end = bytes.indexOf(10, start)) !== -1) {
+        const line = bytes.toString("utf8", start, end);
+        start = end + 1;
+        let record;
+        try {
+          record = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (record?.requestId) yield { record, offset: base + start };
+      }
+      tail = bytes.subarray(start);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
-function saveCursor(queueDir, processedSet) {
-  const list = Array.from(processedSet).slice(-500);
-  atomicWriteJson(path.join(queueDir, "cursor.json"), { processedIds: list });
+function loadCursor(cursorPath, inboxPath) {
+  const data = readJsonSafe(cursorPath, {});
+  if (Number.isSafeInteger(data?.offset) && data.offset >= 0) return data.offset;
+  if (!Array.isArray(data?.processedIds)) return 0;
+
+  // The old cursor retained only the last 500 IDs, in consumption order.
+  const processed = new Set(data.processedIds.map(String));
+  let offset = 0;
+  for (const entry of inboxRecords(inboxPath, 0)) {
+    if (processed.has(String(entry.record.requestId))) offset = entry.offset;
+  }
+  atomicWriteJson(cursorPath, { offset });
+  return offset;
 }
 
 function runListenMode(flags) {
@@ -409,16 +462,16 @@ function runListenMode(flags) {
 
   const tryConsumeNext = () => {
     if (finished) return false;
-    const processed = loadCursor(queueDir);
-    const records = readJsonl(inboxPath);
-    const nextMsg = records.find((r) => r?.requestId && !processed.has(String(r.requestId)));
-    if (!nextMsg) return false;
+    const cursorPath = path.join(queueDir, "cursor.json");
+    const offset = loadCursor(cursorPath, inboxPath);
+    const [next] = inboxRecords(inboxPath, offset);
+    if (!next) return false;
+    const nextMsg = next.record;
 
     finished = true;
     cleanupHandles();
 
-    processed.add(String(nextMsg.requestId));
-    saveCursor(queueDir, processed);
+    atomicWriteJson(cursorPath, { offset: next.offset });
 
     const latest = loadSessions();
     if (latest[sessionId]) {
@@ -666,15 +719,6 @@ async function handleToolCall(name, args = {}) {
     const defaultTimeout = callbackCodexThread ? 3 : 120;
     const timeoutSeconds = clampTimeout(args.timeoutSeconds, defaultTimeout);
 
-    if (callbackCodexThread) {
-      saveCallback(target.sessionId, requestId, {
-        threadId: callbackCodexThread,
-        sessionId: target.sessionId,
-        label: target.label || "",
-        createdAt: new Date().toISOString(),
-      });
-    }
-
     const imagePaths = materializeImages(args.images, path.join(getBridgeRoot(), "uploads"));
     const finalMessage = appendImagePathsToMessage(message, imagePaths);
 
@@ -685,71 +729,27 @@ async function handleToolCall(name, args = {}) {
       createdAt: new Date().toISOString(),
     });
 
-    if (timeoutSeconds === 0) {
+    const result = timeoutSeconds > 0 ? await waitForReply(target.sessionId, requestId, timeoutSeconds) : null;
+    if (result) {
+      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+    }
+
+    if (callbackCodexThread || timeoutSeconds === 0) {
       const queuedPayload = { status: "queued", sessionId: target.sessionId, requestId };
       if (callbackCodexThread) {
+        atomicWriteJson(callbackPath(target.sessionId, requestId), {
+          threadId: callbackCodexThread,
+          label: target.label || "",
+        });
+        const raced = await waitForReply(target.sessionId, requestId, 0);
+        if (raced && popCallback(target.sessionId, requestId)) {
+          return { content: [{ type: "text", text: JSON.stringify(raced, null, 2) }] };
+        }
         queuedPayload.callbackCodexThread = callbackCodexThread;
         queuedPayload.note =
           "Antigravity is working in the background. When finished, the reply will be pushed back into this Codex thread automatically via codex queue; you can keep chatting.";
       }
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(queuedPayload, null, 2),
-          },
-        ],
-      };
-    }
-
-    const result = await waitForReply(target.sessionId, requestId, timeoutSeconds);
-    if (result) {
-      if (callbackCodexThread) {
-        popCallback(target.sessionId, requestId);
-      }
-      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
-    }
-    if (callbackCodexThread) {
-      const raceResult = findOutboxReply(target.sessionId, requestId);
-      if (raceResult) {
-        popCallback(target.sessionId, requestId);
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(
-                {
-                  status: raceResult.status || "completed",
-                  sessionId: target.sessionId,
-                  requestId,
-                  reply: raceResult.reply ?? "",
-                  repliedAt: raceResult.repliedAt || null,
-                },
-                null,
-                2
-              ),
-            },
-          ],
-        };
-      }
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(
-              {
-                status: "queued",
-                sessionId: target.sessionId,
-                requestId,
-                callbackCodexThread,
-                note: "Antigravity is working in the background. When finished, the reply will be pushed back into this Codex thread automatically via codex queue; you can keep chatting.",
-              },
-              null,
-              2
-            ),
-          },
-        ],
-      };
+      return { content: [{ type: "text", text: JSON.stringify(queuedPayload, null, 2) }] };
     }
     return {
       content: [
