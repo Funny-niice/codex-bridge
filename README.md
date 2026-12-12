@@ -36,7 +36,7 @@ npm run doctor
   - `codex_ask` 默认只短等 **3 秒**（简单问题秒回；长任务立刻返回 `status: "queued"` 与 `wait_command`，绝不卡死主对话）。
   - Antigravity 拿到 `wait_command` 后通过后台轻量只读 Node 进程（`node mcp-server.mjs --wait ...`，`0` 额外 Token 消耗，最高可等 10 分钟）监听 `.jsonl`，0.5 秒释放对话框让你继续正常聊天，Codex 回复完毕后自动唤醒主会话呈现结果。
 - **直连 Codex 桌面端活窗口**：通过 `codex.exe queue --thread <uuid>` 将消息投入桌面端已打开的线程，并以**只读模式**监听 `~/.codex/sessions/.../*.jsonl` 获取最终回复（永不抢占写锁，桌面端实时可见、随时可人工接管；支持 `<threadId>_<segmentUuid>.jsonl` 分片日志及等待期间自动无缝切换新分片）。
-- **一项目一专属会话 & 多项目并发**：项目目录（`cwd`）到 Codex `threadId` 的映射持久化在本地 `threads.json`（已加入 `.gitignore`，多台电脑互不干扰）；不同项目/不同线程天然支持多路并发。
+- **一项目一专属会话 & 多项目并发**：项目目录（`cwd`）到 Codex `threadId` 的映射持久化在本地 `threads.json`（独立于插件安装目录）；不同项目/不同线程天然支持多路并发。
 - **自动识别会话标题**：自动读取 `~/.codex/session_index.jsonl`，调用 `codex_list_threads` 时会同时展示你在 Codex 桌面端起的会话名称（`threadName`）、工作区路径与线程 UUID。
 - **防重复发送保护**：内存按 `threadId` 托管 `request_id`，前一条请求未完成时默认返回 `in_flight` 拦住，防止超时后重复派发。
 - **零外部依赖**：纯 Node.js ESM 实现（要求 **Node.js ≥ 20**），无需 `npm install`。
@@ -70,6 +70,7 @@ npm run doctor
 
 ## 可选环境变量与跨机 SSH 模式
 
+- `CODEX_BRIDGE_STATE_DIR` 指定项目绑定目录。默认保存到 `%USERPROFILE%\.gemini\codex-bridge\threads.json`。首次读取时若新文件不存在，优先复制当前插件目录的旧文件，其次查找默认插件安装目录。原文件保留。卸载前先运行 `npm run doctor` 验证迁移，并单独备份 `dingtalk/.env`。
 - `CODEX_HOME`：自定义 Codex 数据目录（默认 `~/.codex`）。
 - `CODEX_EXE`：手动指定 `codex.exe` 路径（默认在 Windows 上优先探测 `~/.codex/bin/codex.exe` 以避免 OpenSSH 下 `WindowsApps` 的 `spawn EPERM`，其次通过 `Get-AppxPackage OpenAI.Codex` 探测）。
 - `--ssh-target <user>@<tailscale-ip>`（或环境变量 `CODEX_BRIDGE_SSH_TARGET`）：跨电脑 SSH 透传模式。当 Antigravity 与 Codex 桌面端运行在不同 Windows 电脑上时（如通过 Tailscale 组网），可在 A 机另建一个插件目录，配置 `mcp_config.json` 示例：

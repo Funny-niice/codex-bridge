@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getCodexHome, resolveCodexExe } from "./shared.mjs";
-import { walkJsonlFiles } from "./mcp-server.mjs";
+import { walkJsonlFiles, loadBindings, THREADS_FILE } from "./mcp-server.mjs";
 import { getSessionsDir, listSessionsWithStatus } from "./agy-mcp-server.mjs";
 import { loadDotEnv } from "../dingtalk/src/router.mjs";
 
@@ -37,9 +37,9 @@ for (const file of files) {
 if (threads.size) ok(dir + "，会话数 " + threads.size);
 else warn(dir + (fs.existsSync(dir) ? "，会话数 0" : " 不存在，会话数 0") + "，请在 Codex Desktop 创建会话。");
 
-const bindings = path.join(root, "threads.json");
 try {
-  const entries = fs.existsSync(bindings) ? Object.entries(JSON.parse(fs.readFileSync(bindings, "utf8")).bindings) : [];
+  const entries = Object.entries(await loadBindings());
+  console.log("绑定文件 " + THREADS_FILE);
   if (!entries.length) warn("threads.json 暂无绑定，可用 codex_bind_thread 绑定项目。");
   for (const [cwd, item] of entries) {
     const id = String(item?.threadId || "");
@@ -48,7 +48,7 @@ try {
     else warn(label + " 缺少会话文件，请检查 CODEX_HOME 或重新绑定。");
   }
 } catch {
-  fail("无法读取 threads.json，请检查权限和 JSON 格式。");
+  fail("无法读取 " + THREADS_FILE + "，请检查权限和 JSON 格式。");
 }
 
 const sessions = listSessionsWithStatus();

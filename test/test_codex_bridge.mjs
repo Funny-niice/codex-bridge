@@ -19,7 +19,10 @@ function fixture(t) {
   const threadId = randomUUID();
   const requestId = randomUUID();
   const log = path.join(root, "sessions", threadId + ".jsonl");
-  const env = { CODEX_HOME: root, CODEX_EXE: path.join(root, "fake.mjs") };
+  const env = {
+    USERPROFILE: root, HOME: root, CODEX_HOME: root, CODEX_EXE: path.join(root, "fake.mjs"),
+    CODEX_BRIDGE_STATE_DIR: path.join(root, "state"),
+  };
   const args = { threadId, requestId, timeoutSeconds: 0 };
   const cli = () => spawnSync(process.execPath, [server, "--wait", "--thread", threadId,
     "--request-id", requestId, "--timeout", "0"], { env: { ...process.env, ...env }, encoding: "utf8" });
@@ -135,4 +138,19 @@ test("codex_ask reads only bytes appended after enqueue starts", async (t) => {
     threadId: args.threadId, message: "hi", timeoutSeconds: 2,
   }));
   assert.equal(result.reply, "完成");
+});
+
+test("legacy plugin bindings migrate once to the configured state directory", async (t) => {
+  const { client, args, root, env } = fixture(t);
+  const legacy = path.join(root, "threads.json");
+  const bindings = { [root]: { threadId: args.threadId } };
+  fs.writeFileSync(legacy, JSON.stringify({ bindings }));
+  const list = () => client(call => call("codex_list_threads"));
+  const first = await list();
+  const target = path.join(env.CODEX_BRIDGE_STATE_DIR, "threads.json");
+  assert.equal(first.threadsFile, target);
+  assert.deepEqual(JSON.parse(fs.readFileSync(target)), { bindings });
+  assert.deepEqual(JSON.parse(fs.readFileSync(legacy)), { bindings });
+  fs.writeFileSync(legacy, '{"bindings":{}}');
+  assert.deepEqual((await list()).bindings, bindings);
 });

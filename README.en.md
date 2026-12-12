@@ -34,7 +34,7 @@ Verify the plugin under **Customizations → Installed** in Antigravity and open
   - `codex_ask` defaults to a **3-second short wait** (instant answers return right away; longer Codex turns return `status: "queued"` + a ready-to-run `wait_command` without locking the chat).
   - Antigravity runs `node dist/mcp-server.mjs --wait ...` as a lightweight read-only background task (`WaitMsBeforeAsync: 500`, zero LLM token overhead, up to 10 min wait), freeing the chat immediately and waking up automatically when Codex completes.
 - **Live Desktop Co-piloting**: Enqueues prompts directly into open Codex Desktop threads via `codex.exe queue --thread <uuid>` and reads replies read-only from `~/.codex/sessions/.../*.jsonl` (supports rotated `<threadId>_<segmentUuid>.jsonl` segments and automatic live rollover switching while waiting).
-- **Per-Workspace Isolation & Multi-Thread Concurrency**: Maps each project directory (`cwd`) to its own Codex Desktop thread in a machine-local `threads.json` (gitignored). Multiple projects/threads run concurrently without blocking each other.
+- **Per-Workspace Isolation & Multi-Thread Concurrency**: Maps each project directory (`cwd`) to its own Codex Desktop thread in a machine-local `threads.json` (outside the plugin directory). Multiple projects/threads run concurrently without blocking each other.
 - **Session Title Discovery**: Reads `~/.codex/session_index.jsonl` so `codex_list_threads` shows human-readable conversation names (`threadName`) alongside workspace paths and UUIDs.
 - **Idempotent In-Flight Guard**: Tracks pending `request_id` per thread to prevent accidental duplicate sends.
 - **Zero External Dependencies**: Pure Node.js ESM (`Node.js >= 20`).
@@ -56,10 +56,11 @@ Verify the plugin under **Customizations → Installed** in Antigravity and open
 2. In Antigravity, ask naturally (or trigger `/codex-collab`):
    - *"List and bind the Codex Desktop session for this project"*
    - *"Ask Codex to review my current changes without editing files"* — Antigravity backgrounds the watcher so you can keep chatting while Codex works.
-3. To sync updates on another computer later, simply run `git pull` inside `%USERPROFILE%\.gemini\config\plugins\codex-bridge`—your local `threads.json` is gitignored and preserved.
+3. To sync updates on another computer later, simply run `git pull` inside `%USERPROFILE%\.gemini\config\plugins\codex-bridge`—bindings are stored outside the checkout.
 
 ## Environment Variables & Remote SSH Mode (Optional)
 
+- `CODEX_BRIDGE_STATE_DIR` overrides the binding directory. The default is `%USERPROFILE%\.gemini\codex-bridge\threads.json`. If missing, the first read copies bindings from the current plugin folder or the default plugin installation, in that order. The original remains intact. Run `npm run doctor` to verify migration before uninstalling and back up `dingtalk/.env` separately.
 - `CODEX_HOME`: Override default `~/.codex` directory.
 - `CODEX_EXE`: Override auto-detected `codex.exe` path (on Windows, checks `~/.codex/bin/codex.exe` first to avoid OpenSSH `WindowsApps` `spawn EPERM`, then falls back to `Get-AppxPackage OpenAI.Codex`).
 - `--ssh-target <user>@<tailscale-ip>` (or `CODEX_BRIDGE_SSH_TARGET`): Remote SSH passthrough mode when Antigravity and Codex Desktop run on separate Windows machines (e.g., over Tailscale). Example `mcp_config.json` on Machine A:

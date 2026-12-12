@@ -1,4 +1,4 @@
-# Machine-local project-to-thread bindings (contains local paths & session UUIDs)
+# Ignore legacy bindings and local state overrides inside the checkout.
 threads.json
 threads.json.*.tmp
 dist/node.exe

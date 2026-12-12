@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import { getCodexHome, queueCodexMessage, materializeImages, appendImagePathsToMessage, startMcpServer, toolResult } from "./shared.mjs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,7 +19,10 @@ import { fileURLToPath } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
-const THREADS_FILE = path.join(PLUGIN_ROOT, "threads.json");
+export const THREADS_FILE = path.resolve(
+  process.env.CODEX_BRIDGE_STATE_DIR?.trim() || path.join(os.homedir(), ".gemini", "codex-bridge"),
+  "threads.json"
+);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Map<threadIdLower, { requestId, threadId, cwd, startedAt, sessionFile, startOffset }>
@@ -71,22 +75,30 @@ function buildWaitCommand(threadId, requestId, timeoutSeconds = 600) {
 // Thread bindings persistence (threads.json)
 // ---------------------------------------------------------------------------
 
-async function loadBindings() {
-  try {
-    const raw = await fsp.readFile(THREADS_FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.bindings === "object" && parsed.bindings !== null) {
-      return parsed.bindings;
-    }
-  } catch (err) {
-    if (err.code !== "ENOENT") {
-      process.stderr.write(`[codex-bridge] failed reading threads.json: ${err.message}\n`);
+export async function loadBindings() {
+  if (!fs.existsSync(THREADS_FILE)) {
+    // doctor may run from a checkout separate from the installed plugin.
+    const legacy = [
+      path.join(PLUGIN_ROOT, "threads.json"),
+      path.join(os.homedir(), ".gemini", "config", "plugins", "codex-bridge", "threads.json"),
+    ].find(file => fs.existsSync(file));
+    if (!legacy) return {};
+    await fsp.mkdir(path.dirname(THREADS_FILE), { recursive: true });
+    try {
+      await fsp.copyFile(legacy, THREADS_FILE, fs.constants.COPYFILE_EXCL);
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
     }
   }
-  return {};
+  const { bindings } = JSON.parse(await fsp.readFile(THREADS_FILE, "utf8"));
+  if (!bindings || typeof bindings !== "object" || Array.isArray(bindings)) {
+    throw new Error("Invalid bindings in " + THREADS_FILE);
+  }
+  return bindings;
 }
 
 async function saveBindings(bindings) {
+  await fsp.mkdir(path.dirname(THREADS_FILE), { recursive: true });
   const payload = JSON.stringify({ bindings }, null, 2) + "\n";
   const tmp = `${THREADS_FILE}.${process.pid}.tmp`;
   await fsp.writeFile(tmp, payload, "utf8");
