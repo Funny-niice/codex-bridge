@@ -1,3 +1,4 @@
+import { materializeImages } from "../dist/shared.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -450,4 +451,20 @@ test("fast replies stay synchronous and zero-wait replies trigger one callback",
   const queued = await ask(0);
   assert.equal(queued.status, "queued");
   assert.equal((await reply(queued.requestId)).ok, true);
+});
+
+test("upload cleanup removes only expired regular files in the uploads directory", (t) => {
+  const root = makeTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "uploads");
+  fs.mkdirSync(path.join(dir, "nested"), { recursive: true });
+  for (const name of ["old", "new", "nested/old", "../old"]) {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, "data");
+    if (name !== "new") fs.utimesSync(file, 1, 1);
+  }
+  const [saved] = materializeImages([{ dataBase64: "YQ==" }], dir);
+  assert.ok(fs.existsSync(saved));
+  assert.ok(!fs.existsSync(path.join(dir, "old")));
+  for (const name of ["new", "nested/old", "../old"]) assert.ok(fs.existsSync(path.join(dir, name)));
 });

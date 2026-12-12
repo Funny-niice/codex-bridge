@@ -1,4 +1,4 @@
-import { appendImagePathsToMessage } from "../../dist/shared.mjs";
+import { appendImagePathsToMessage, cleanUploads } from "../../dist/shared.mjs";
 import { DWClient, TOPIC_ROBOT } from "dingtalk-stream";
 import fs from "node:fs";
 import os from "node:os";
@@ -224,6 +224,7 @@ async function downloadDingTalkImage(downloadCode, robotCode) {
   fs.mkdirSync(uploadDir, { recursive: true });
   const filePath = path.join(uploadDir, `${Date.now()}_${crypto.randomBytes(3).toString("hex")}${ext}`);
   fs.writeFileSync(filePath, buf);
+  cleanUploads(uploadDir);
   return filePath;
 }
 

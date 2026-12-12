@@ -92,9 +92,29 @@ export async function queueCodexMessage(threadId, markedMessage) {
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]);
 
+export function cleanUploads(dir) {
+  const cutoff = Date.now() - 7 * 86400000;
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      try {
+        const file = path.join(dir, entry.name);
+        const stat = fs.lstatSync(file);
+        if (stat.isFile() && stat.mtimeMs < cutoff) fs.unlinkSync(file);
+      } catch {
+        // A locked or vanished file must not block a new upload.
+      }
+    }
+  } catch {
+    // Cleanup is best effort.
+  }
+}
+
 export function materializeImages(images, uploadDir) {
   if (!Array.isArray(images) || images.length === 0) return [];
   const savedPaths = [];
+  let cleanedUploads = false;
   for (const item of images.slice(0, 10)) {
     if (!item || typeof item !== "object") continue;
     if (typeof item.dataBase64 === "string" && item.dataBase64.trim()) {
@@ -109,6 +129,8 @@ export function materializeImages(images, uploadDir) {
       fs.mkdirSync(uploadDir, { recursive: true });
       const outPath = path.join(uploadDir, `${Date.now()}_${crypto.randomBytes(3).toString("hex")}_${safeName}`);
       fs.writeFileSync(outPath, buf);
+      if (!cleanedUploads) cleanUploads(uploadDir);
+      cleanedUploads = true;
       savedPaths.push(outPath);
     } else if (typeof item.path === "string" && item.path.trim() && fs.existsSync(item.path.trim())) {
       const imagePath = path.resolve(item.path.trim());
