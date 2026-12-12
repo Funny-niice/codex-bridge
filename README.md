@@ -125,7 +125,7 @@ git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gem
    startup_timeout_sec = 30
    tool_timeout_sec = 300
    ```
-4. **提供的 MCP 工具**：`agy_list_sessions`、`agy_ask`、`agy_wait`。
+4. **提供的 MCP 工具**：`agy_list_sessions`、`agy_ask`、`agy_wait`（`agy_ask` 支持传 `callbackCodexThread` 实现 3 秒短等 + 完成后自动通过 `codex.exe queue` 反向唤醒 Codex，不阻塞对话）。
 5. **可选环境变量与测试**：
    - `AGY_BRIDGE_DIR`：自定义收件箱状态与队列目录（默认 `%USERPROFILE%\.gemini\agy-bridge`）。
    - 运行自动化测试：`node --test test/test_agy_bridge.mjs`。

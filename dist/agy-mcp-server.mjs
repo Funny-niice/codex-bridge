@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -214,6 +215,61 @@ function clampTimeout(val, fallback = 120) {
   return Math.max(0, Math.min(300, Math.floor(val)));
 }
 
+function resolveCodexExe() {
+  const envExe = process.env.CODEX_EXE?.trim();
+  if (envExe) {
+    if (fs.existsSync(envExe)) return envExe;
+    throw new Error(`CODEX_EXE not found: ${envExe}`);
+  }
+  if (process.platform === "win32") {
+    const codexHome = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), ".codex");
+    const localCopy = path.join(codexHome, "bin", "codex.exe");
+    if (fs.existsSync(localCopy)) return localCopy;
+    try {
+      const psOut = execFileSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          "(Get-AppxPackage OpenAI.Codex | Select-Object -First 1).InstallLocation",
+        ],
+        { windowsHide: true, timeout: 8000, encoding: "utf8" }
+      ).trim();
+      if (psOut) {
+        const candidate = path.join(psOut, "app", "resources", "codex.exe");
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    } catch {
+      // ignore fallback discovery failure
+    }
+  }
+  return "codex";
+}
+
+function getCallbacksFile(sessionId) {
+  return path.join(getQueueDir(sessionId), "callbacks.json");
+}
+
+function saveCallback(sessionId, requestId, info) {
+  const filePath = getCallbacksFile(sessionId);
+  const all = readJsonSafe(filePath, {});
+  const next = all && typeof all === "object" && !Array.isArray(all) ? { ...all } : {};
+  next[requestId] = info;
+  atomicWriteJson(filePath, next);
+}
+
+function popCallback(sessionId, requestId) {
+  const filePath = getCallbacksFile(sessionId);
+  const all = readJsonSafe(filePath, {});
+  if (!all || typeof all !== "object" || Array.isArray(all) || !all[requestId]) {
+    return null;
+  }
+  const info = all[requestId];
+  delete all[requestId];
+  atomicWriteJson(filePath, all);
+  return info;
+}
+
 // ---------------- CLI modes ----------------
 
 function parseCliArgs(argv) {
@@ -406,7 +462,41 @@ function runReplyMode(flags) {
     saveSessions(sessions);
   }
 
-  process.stdout.write(JSON.stringify({ status: "replied", sessionId, requestId }, null, 2) + "\n");
+  let callbackResult = null;
+  const cb = popCallback(sessionId, requestId);
+  if (cb?.threadId) {
+    const markedReply = `[Antigravity reply | session: ${cb.label || sessionId} | request: ${requestId}]\n${reply}`;
+    try {
+      const exe = resolveCodexExe();
+      const isJs = /\.m?js$/i.test(exe);
+      const cmd = isJs ? process.execPath : exe;
+      const cmdArgs = isJs
+        ? [exe, "queue", "--thread", cb.threadId, "--message", markedReply]
+        : ["queue", "--thread", cb.threadId, "--message", markedReply];
+      const out = execFileSync(cmd, cmdArgs, {
+        windowsHide: true,
+        timeout: 30000,
+        encoding: "utf8",
+      });
+      callbackResult = {
+        ok: true,
+        threadId: cb.threadId,
+        output: String(out || "").trim(),
+      };
+    } catch (err) {
+      callbackResult = {
+        ok: false,
+        threadId: cb.threadId,
+        error: err?.message || String(err),
+      };
+    }
+  }
+
+  const output = { status: "replied", sessionId, requestId };
+  if (callbackResult) {
+    output.callback = callbackResult;
+  }
+  process.stdout.write(JSON.stringify(output, null, 2) + "\n");
   process.exit(0);
 }
 
@@ -435,9 +525,15 @@ const TOOLS = [
         label: { type: "string", description: "Target session label to match." },
         message: { type: "string", description: "Message/task to send to Antigravity." },
         from: { type: "string", description: "Sender identifier (default: 'codex')." },
+        callbackCodexThread: {
+          type: "string",
+          description:
+            "Optional Codex Desktop thread UUID. When provided, agy_ask defaults to a 3-second short wait and returns 'queued' immediately so Codex can keep chatting; once Antigravity replies, agy-bridge automatically pushes the reply back into this Codex thread via 'codex.exe queue'.",
+        },
         timeoutSeconds: {
           type: "number",
-          description: "Seconds to wait for reply (0..300, default 120). 0 returns queued immediately.",
+          description:
+            "Seconds to wait for reply (0..300, default 120, or 3 when callbackCodexThread is set). 0 returns queued immediately.",
         },
       },
       required: ["message"],
@@ -515,7 +611,19 @@ async function handleToolCall(name, args = {}) {
 
     const requestId = `req_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
     const from = typeof args.from === "string" && args.from.trim() ? args.from.trim() : "codex";
-    const timeoutSeconds = clampTimeout(args.timeoutSeconds, 120);
+    const callbackCodexThread =
+      typeof args.callbackCodexThread === "string" ? args.callbackCodexThread.trim() : "";
+    const defaultTimeout = callbackCodexThread ? 3 : 120;
+    const timeoutSeconds = clampTimeout(args.timeoutSeconds, defaultTimeout);
+
+    if (callbackCodexThread) {
+      saveCallback(target.sessionId, requestId, {
+        threadId: callbackCodexThread,
+        sessionId: target.sessionId,
+        label: target.label || "",
+        createdAt: new Date().toISOString(),
+      });
+    }
 
     appendJsonl(path.join(getQueueDir(target.sessionId), "inbox.jsonl"), {
       requestId,
@@ -525,11 +633,17 @@ async function handleToolCall(name, args = {}) {
     });
 
     if (timeoutSeconds === 0) {
+      const queuedPayload = { status: "queued", sessionId: target.sessionId, requestId };
+      if (callbackCodexThread) {
+        queuedPayload.callbackCodexThread = callbackCodexThread;
+        queuedPayload.note =
+          "Antigravity is working in the background. When finished, the reply will be pushed back into this Codex thread automatically via codex queue; you can keep chatting.";
+      }
       return {
         content: [
           {
             type: "text",
-            text: JSON.stringify({ status: "queued", sessionId: target.sessionId, requestId }, null, 2),
+            text: JSON.stringify(queuedPayload, null, 2),
           },
         ],
       };
@@ -537,7 +651,52 @@ async function handleToolCall(name, args = {}) {
 
     const result = await waitForReply(target.sessionId, requestId, timeoutSeconds);
     if (result) {
+      if (callbackCodexThread) {
+        popCallback(target.sessionId, requestId);
+      }
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+    }
+    if (callbackCodexThread) {
+      const raceResult = findOutboxReply(target.sessionId, requestId);
+      if (raceResult) {
+        popCallback(target.sessionId, requestId);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  status: raceResult.status || "completed",
+                  sessionId: target.sessionId,
+                  requestId,
+                  reply: raceResult.reply ?? "",
+                  repliedAt: raceResult.repliedAt || null,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      }
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                status: "queued",
+                sessionId: target.sessionId,
+                requestId,
+                callbackCodexThread,
+                note: "Antigravity is working in the background. When finished, the reply will be pushed back into this Codex thread automatically via codex queue; you can keep chatting.",
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
     }
     return {
       content: [

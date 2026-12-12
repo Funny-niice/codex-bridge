@@ -251,3 +251,77 @@ test("offline session returns actionable error", async (t) => {
   assert.match(res.content[0].text, /offline/i);
   assert.match(res.content[0].text, /\/agy-inbox/);
 });
+
+test("async callbackCodexThread returns queued quickly and invokes codex queue on --reply", async (t) => {
+  const bridgeDir = makeTempDir();
+  const env = { AGY_BRIDGE_DIR: bridgeDir };
+  const sessionId = "conv-cb-1";
+
+  const dumpFile = path.join(bridgeDir, "codex-args.json");
+  const dumpScript = path.join(bridgeDir, "fake-codex.mjs");
+  fs.writeFileSync(
+    dumpScript,
+    `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(dumpFile)}, JSON.stringify(process.argv.slice(2)), "utf8");\n`,
+    "utf8"
+  );
+
+  const listener = spawn(
+    process.execPath,
+    [SERVER_PATH, "--listen", "--session", sessionId, "--label", "cb-demo"],
+    { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] }
+  );
+  let listenerStdout = "";
+  listener.stdout.on("data", (d) => (listenerStdout += d.toString("utf8")));
+  const listenerExit = new Promise((resolve) => listener.on("exit", resolve));
+
+  const client = new McpClient(env);
+  t.after(() => {
+    client.close();
+    if (listener.exitCode === null) listener.kill();
+    fs.rmSync(bridgeDir, { recursive: true, force: true });
+  });
+
+  await client.request("initialize", {});
+  await waitUntil(async () => {
+    const r = await client.request("tools/call", { name: "agy_list_sessions", arguments: {} });
+    const parsed = JSON.parse(r.content[0].text);
+    return parsed.sessions.some((s) => s.sessionId === sessionId && s.effectiveStatus === "listening");
+  });
+
+  const askRes = await client.request("tools/call", {
+    name: "agy_ask",
+    arguments: {
+      sessionId,
+      message: "异步测试任务",
+      callbackCodexThread: "codex-cb-123",
+      timeoutSeconds: 1,
+    },
+  });
+  const askPayload = JSON.parse(askRes.content[0].text);
+  assert.equal(askPayload.status, "queued");
+  assert.equal(askPayload.callbackCodexThread, "codex-cb-123");
+
+  assert.equal(await listenerExit, 0);
+  const wakeup = JSON.parse(listenerStdout);
+
+  const replyFile = path.join(bridgeDir, "cb-reply.txt");
+  const replyText = "异步任务完成：全部测试通过";
+  fs.writeFileSync(replyFile, replyText, "utf8");
+
+  const replyRes = await runCli(
+    ["--reply", "--session", sessionId, "--request", wakeup.requestId, "--file", replyFile],
+    { ...env, CODEX_EXE: dumpScript }
+  );
+  assert.equal(replyRes.code, 0);
+  const replyOut = JSON.parse(replyRes.stdout);
+  assert.equal(replyOut.callback?.ok, true);
+  assert.equal(replyOut.callback?.threadId, "codex-cb-123");
+
+  const capturedArgs = JSON.parse(fs.readFileSync(dumpFile, "utf8"));
+  assert.equal(capturedArgs[0], "queue");
+  assert.equal(capturedArgs[1], "--thread");
+  assert.equal(capturedArgs[2], "codex-cb-123");
+  assert.equal(capturedArgs[3], "--message");
+  assert.match(capturedArgs[4], /cb-demo/);
+  assert.match(capturedArgs[4], /异步任务完成：全部测试通过/);
+});

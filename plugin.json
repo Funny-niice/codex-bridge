@@ -1,7 +1,7 @@
 {
   "name": "codex-bridge",
   "displayName": "Codex Desktop Bridge",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Global bidirectional MCP bridge between Google Antigravity and live OpenAI Codex Desktop sessions (including a 0-token live-window inbox and an optional DingTalk Stream gateway).",
   "repository": "https://github.com/Funny-niice/codex-bridge",
   "suggestedPrompts": [

@@ -102,7 +102,7 @@ Allows **Codex Desktop** to send messages directly to an open **Google Antigravi
    startup_timeout_sec = 30
    tool_timeout_sec = 300
    ```
-4. **MCP tools exposed to Codex**: `agy_list_sessions`, `agy_ask`, `agy_wait`.
+4. **MCP tools exposed to Codex**: `agy_list_sessions`, `agy_ask`, `agy_wait` (`agy_ask` accepts `callbackCodexThread` for non-blocking 3s wait + automatic `codex.exe queue` wakeup on reply).
 5. **Optional env & tests**:
    - `AGY_BRIDGE_DIR`: Override the inbox state/queue directory (default `%USERPROFILE%\.gemini\agy-bridge`).
    - Run tests: `node --test test/test_agy_bridge.mjs`.
