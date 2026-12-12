@@ -121,6 +121,7 @@ function Show-Menu {
         Write-Host '  0. 退出'
         Write-Host ''
         $choice = Read-Host '请输入编号'
+        if ($null -eq $choice) { return }  # input stream ended
         switch ($choice) {
             '1' { Invoke-Doctor }
             '2' { Invoke-Repair }

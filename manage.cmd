@@ -23,6 +23,9 @@ call "%PLUGIN_DIR%\manage.cmd" install
 pause
 goto bootstrap_open
 :bootstrap_existing
-if not exist "%PLUGIN_DIR%\manage.ps1" git -C "%PLUGIN_DIR%" pull --ff-only
+if exist "%PLUGIN_DIR%\manage.ps1" goto bootstrap_open
+echo Updating the existing installation...
+rem One line on purpose: checkout/pull may rewrite this very file while it runs.
+git -C "%PLUGIN_DIR%" checkout -- manage.cmd & git -C "%PLUGIN_DIR%" pull --ff-only & if exist "%PLUGIN_DIR%\manage.ps1" ("%PLUGIN_DIR%\manage.cmd" & exit /b) else (echo Update failed. Check: git -C "%PLUGIN_DIR%" status & pause & exit /b 1)
 :bootstrap_open
 "%PLUGIN_DIR%\manage.cmd"
