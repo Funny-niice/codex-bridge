@@ -123,3 +123,16 @@ test("unknown event formats warn only when no recognized event was seen", async 
     assert.equal((await call("codex_wait", args)).warning, undefined);
   });
 });
+
+test("codex_ask reads only bytes appended after enqueue starts", async (t) => {
+  const { args, client, log, env } = fixture(t);
+  // Reading from byte zero would merge this partial line with the new turn context.
+  fs.writeFileSync(log, "历史残行");
+  fs.writeFileSync(env.CODEX_EXE, `import fs from "node:fs";
+    const id = process.argv[6].split("]")[0].split(": ")[1];
+    fs.appendFileSync(${JSON.stringify(log)}, (${turn.toString()})(id).slice(1).join("")); `.trim());
+  const result = await client(call => call("codex_ask", {
+    threadId: args.threadId, message: "hi", timeoutSeconds: 2,
+  }));
+  assert.equal(result.reply, "完成");
+});

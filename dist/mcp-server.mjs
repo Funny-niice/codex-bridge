@@ -21,7 +21,7 @@ const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const THREADS_FILE = path.join(PLUGIN_ROOT, "threads.json");
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Map<threadIdLower, { requestId, threadId, cwd, startedAt }>
+// Map<threadIdLower, { requestId, threadId, cwd, startedAt, sessionFile, startOffset }>
 const pendingRequests = new Map();
 
 function normalizePathKey(p) {
@@ -157,9 +157,27 @@ export async function walkJsonlFiles(dir, out = []) {
   return out;
 }
 
-async function findSessionFile(threadId) {
+async function rolloverFiles(currentFile, sessionsDir) {
+  const dir = path.dirname(currentFile);
+  const dirs = new Set([dir]);
+  if (/^\d{4}[\\/]\d{2}[\\/]\d{2}$/.test(path.relative(sessionsDir, dir))) {
+    const now = new Date();
+    const pad = n => String(n).padStart(2, "0");
+    dirs.add(path.join(sessionsDir, String(now.getFullYear()), pad(now.getMonth() + 1), pad(now.getDate())));
+  }
+  const files = [];
+  for (const folder of dirs) {
+    const entries = await fsp.readdir(folder, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.isFile()) files.push(path.join(folder, entry.name));
+    }
+  }
+  return files;
+}
+
+async function findSessionFile(threadId, currentFile) {
   const sessionsDir = path.join(getCodexHome(), "sessions");
-  const allFiles = await walkJsonlFiles(sessionsDir);
+  const allFiles = currentFile ? await rolloverFiles(currentFile, sessionsDir) : await walkJsonlFiles(sessionsDir);
   const idLower = threadId.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Match both `<prefix>-<threadId>.jsonl` and rotated `<prefix>-<threadId>_<segmentUuid>.jsonl`
   const nameRe = new RegExp(`(?:^|-)${idLower}(?:_[^.]+)?\\.jsonl$`, "i");
@@ -415,10 +433,9 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitForReply(filePath, tracker, timeoutSeconds) {
+async function waitForReply(filePath, tracker, timeoutSeconds, offset = 0) {
   const deadline = Date.now() + timeoutSeconds * 1000;
   let currentFile = filePath;
-  let offset = 0;
   let leftover = Buffer.alloc(0);
   const readBuf = Buffer.alloc(65536);
   let lastRolloverCheck = Date.now();
@@ -469,10 +486,10 @@ async function waitForReply(filePath, tracker, timeoutSeconds) {
 
       if (progressed) continue;
 
-      if (Date.now() - lastRolloverCheck >= 2000) {
+      if (Date.now() - lastRolloverCheck >= 10000 || (timeoutSeconds > 0 && Date.now() >= deadline)) {
         lastRolloverCheck = Date.now();
         try {
-          const latestFile = await findSessionFile(tracker.threadId);
+          const latestFile = await findSessionFile(tracker.threadId, currentFile);
           if (latestFile && latestFile !== currentFile) {
             const nextFh = await fsp.open(latestFile, "r");
             await fh.close();
@@ -778,7 +795,8 @@ async function handleToolCall(name, args = {}) {
     const existingPending = pendingRequests.get(tid);
     if (existingPending && !args.force) {
       const checkTracker = new ReplyTracker(tid, existingPending.requestId);
-      const quickCheck = await waitForReply(sessionFile, checkTracker, 0);
+      const quickCheck = await waitForReply(sessionFile, checkTracker, 0,
+        existingPending.sessionFile === sessionFile ? existingPending.startOffset : 0);
       if (quickCheck.status === "completed" || quickCheck.status === "failed") {
         pendingRequests.delete(tid);
       } else {
@@ -799,9 +817,12 @@ async function handleToolCall(name, args = {}) {
     const imagePaths = materializeImages(args.images, path.join(getCodexHome(), "bridge-uploads"));
     const finalMessage = appendImagePathsToMessage(args.message, imagePaths);
 
+    const startOffset = (await fsp.stat(sessionFile)).size;
     await enqueueMessage(tid, requestId, finalMessage);
     pendingRequests.set(tid, {
       requestId,
+      sessionFile,
+      startOffset,
       threadId: tid,
       cwd: args.cwd || resolved.matchedPath || null,
       startedAt: new Date().toISOString(),
@@ -821,7 +842,7 @@ async function handleToolCall(name, args = {}) {
     }
 
     const tracker = new ReplyTracker(tid, requestId);
-    const res = await waitForReply(sessionFile, tracker, timeoutSeconds);
+    const res = await waitForReply(sessionFile, tracker, timeoutSeconds, startOffset);
     if (res.status === "completed" || res.status === "failed") {
       pendingRequests.delete(tid);
       return {
@@ -862,7 +883,9 @@ async function handleToolCall(name, args = {}) {
     const sessionFile = await findSessionFile(tid);
     const timeoutSeconds = clampTimeout(args.timeoutSeconds, 120);
     const tracker = new ReplyTracker(tid, reqId);
-    const res = await waitForReply(sessionFile, tracker, timeoutSeconds);
+    const pending = pendingRequests.get(tid);
+    const offset = pending?.requestId === reqId && pending.sessionFile === sessionFile ? pending.startOffset : 0;
+    const res = await waitForReply(sessionFile, tracker, timeoutSeconds, offset);
     if (res.status === "completed" || res.status === "failed") {
       if (pendingRequests.get(tid)?.requestId === reqId) {
         pendingRequests.delete(tid);
