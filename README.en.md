@@ -16,7 +16,7 @@ Download [manage.cmd](manage.cmd) and double-click it. If the plugin is not inst
 curl.exe -L -o "$env:TEMP\manage.cmd" https://raw.githubusercontent.com/Funny-niice/codex-bridge/main/manage.cmd; & "$env:TEMP\manage.cmd"
 ```
 
-Menu: 1 check (`doctor`), 2 install/repair, 3 configure DingTalk, 4 start the DingTalk gateway, 5 update (`git pull` + repair), 6 uninstall (optionally purge state and delete the plugin directory). Non-interactive: `manage.cmd doctor|install|repair|dingtalk|start|update|uninstall`.
+Menu: 1 check (`doctor`), 2 install/repair, 3 configure DingTalk, 4 start the DingTalk gateway, 5 update (`git pull` + repair), 6 uninstall (optionally purge state and delete the plugin directory), 7 remote machines (add/remove another PC over SSH). Non-interactive: `manage.cmd doctor|install|repair|dingtalk|start|update|uninstall|remote`.
 
 ### Option 2: command line
 
@@ -71,6 +71,8 @@ Verify the plugin under **Customizations → Installed** in Antigravity and open
 3. To sync updates on another computer later, simply run `git pull` inside `%USERPROFILE%\.gemini\config\plugins\codex-bridge`—bindings are stored outside the checkout.
 
 ## Environment Variables & Remote SSH Mode (Optional)
+
+**Recommended: use `manage.cmd` menu "7" to add another PC** (script: [remote.ps1](remote.ps1)). Prerequisites: codex-bridge is installed on the other PC and this PC can log in over ssh without a password (e.g. via Tailscale). Given `user@ip` and a name (e.g. `serena`), it tests ssh, checks the remote version (warns if older), generates the Antigravity plugin `plugins\codex-bridge-<name>` so local Antigravity can use the remote Codex, and optionally adds `[mcp_servers.agy_bridge_<name>]` to the local Codex `config.toml` (backed up first) so local Codex can message the remote Antigravity inbox. "Remove" deletes both. Remote plugin paths containing spaces are not supported yet. Manual configuration follows.
 
 - `CODEX_BRIDGE_STATE_DIR` overrides the binding directory. The default is `%USERPROFILE%\.gemini\codex-bridge\threads.json`. If missing, the first read copies bindings from the current plugin folder or the default plugin installation, in that order. The original remains intact. Run `npm run doctor` to verify migration before uninstalling and back up `dingtalk/.env` separately.
 - `CODEX_HOME`: Override default `~/.codex` directory.
@@ -152,6 +154,31 @@ Reference files on the gateway computer explicitly in the agent reply. Both dire
 Bare paths do not trigger uploads. Each reply can send up to five files of up to 20 MB each. Images can be png, jpg, jpeg, gif, webp or bmp. Other files can be pdf, txt, md, log, csv, json, zip, docx, xlsx or pptx. DingTalk may impose lower limits. The text reply lists failed attachments. Explicit references trigger automatic uploads, so restrict access to trusted users and keep private files out of replies.
 
 Writing a new image removes regular files last modified over seven days ago from the same upload directory. Keep permanent files elsewhere.
+
+## Upgrading from 1.5.0 or earlier
+
+Old versions have no `manage.cmd` or `setup.ps1`, so clean up manually. Fully quit Antigravity and Codex and close the DingTalk gateway window first.
+
+| Path | Contents | Action |
+| :--- | :--- | :--- |
+| `%USERPROFILE%\.gemini\config\plugins\codex-bridge` | Old plugin, including `threads.json` bindings and DingTalk `dingtalk\.env` / `.state.json` / `node_modules` | **Delete**. To keep bindings, first copy its `threads.json` to `%USERPROFILE%\.gemini\codex-bridge\`; back up `dingtalk\.env` if needed |
+| `%USERPROFILE%\.gemini\config\plugins\codex-bridge-<name>` | Hand-made remote SSH plugins (e.g. `codex-bridge-serena`) | **Delete**, then re-add via menu "7" |
+| `%USERPROFILE%\.gemini\agy-bridge` | Inbox state (session registry, queues) | Optional; `/agy-inbox` recreates it |
+| `[mcp_servers.agy_bridge]` and hand-written `agy_bridge_remote` sections in `%USERPROFILE%\.codex\config.toml` | Codex registrations | Keep when reinstalling to the same path; otherwise remove them (back up first) |
+| `%USERPROFILE%\.codex\bin\codex.exe` | Codex copy for SSH | Keep; refresh with `setup.ps1 -CopyCodexExe` when `doctor` reports it stale |
+
+`%USERPROFILE%\.gemini\codex-bridge` (the new binding directory) is not legacy; keep it.
+
+One-shot cleanup (keeps Codex registrations and the `codex.exe` copy):
+
+```powershell
+$p = "$env:USERPROFILE\.gemini\config\plugins"
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match 'codex-bridge' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Get-ChildItem $p -Directory -Filter 'codex-bridge*' | Remove-Item -Recurse -Force
+Remove-Item -Recurse -Force "$env:USERPROFILE\.gemini\agy-bridge" -ErrorAction SilentlyContinue
+```
+
+Then install via [Quick start](#quick-start).
 
 ## Uninstall and reinstall
 

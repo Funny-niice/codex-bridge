@@ -32,6 +32,7 @@ echo   3. 配置钉钉    生成 dingtalk\.env 并安装依赖
 echo   4. 启动钉钉    在新窗口启动钉钉网关
 echo   5. 更新        拉取 GitHub 最新版并自动修复
 echo   6. 卸载        停止进程、移除注册，可选清除状态和删除目录
+echo   7. 远程机器    添加/移除通过 SSH 连接的另一台电脑
 echo   0. 退出
 echo.
 set "CHOICE="
@@ -42,6 +43,7 @@ if "%CHOICE%"=="3" call :dingtalk & goto done
 if "%CHOICE%"=="4" call :start_gateway & goto done
 if "%CHOICE%"=="5" call :update & goto done
 if "%CHOICE%"=="6" call :uninstall & goto done
+if "%CHOICE%"=="7" call :remote & goto done
 if "%CHOICE%"=="0" exit /b 0
 goto menu
 
@@ -52,7 +54,7 @@ goto menu
 
 :cli
 set "LABEL="
-for %%A in (doctor repair dingtalk update uninstall) do if /i "%~1"=="%%A" set "LABEL=%%A"
+for %%A in (doctor repair dingtalk update uninstall remote) do if /i "%~1"=="%%A" set "LABEL=%%A"
 if /i "%~1"=="install" set "LABEL=repair"
 if /i "%~1"=="start" set "LABEL=start_gateway"
 if not defined LABEL goto usage
@@ -62,7 +64,7 @@ call :%LABEL%
 exit /b %errorlevel%
 
 :usage
-echo 用法：manage.cmd [doctor^|install^|repair^|dingtalk^|start^|update^|uninstall]
+echo 用法：manage.cmd [doctor^|install^|repair^|dingtalk^|start^|update^|uninstall^|remote]
 echo 不带参数运行则显示菜单。
 exit /b 1
 
@@ -141,6 +143,34 @@ set "RMBAT=%TEMP%\codex-bridge-remove-%RANDOM%.cmd"
 cd /d "%TEMP%"
 start "codex-bridge uninstall" "%RMBAT%"
 exit
+
+:remote
+echo 已添加的远程机器：
+%PS% "%ROOT%\remote.ps1" -List
+echo.
+echo   a. 添加    r. 移除    直接回车. 返回
+set "RACT="
+set /p "RACT=请选择："
+if /i "%RACT%"=="a" goto remote_add
+if /i "%RACT%"=="r" goto remote_remove
+exit /b 0
+:remote_add
+echo 前提：对方电脑已安装 codex-bridge，并且本机能用 ssh 免密登录对方。
+set "RTARGET="
+set /p "RTARGET=对方地址 用户名@IP，如 wudiz@100.108.53.86："
+set "RNAME="
+set /p "RNAME=名称，小写字母/数字/连字符，如 serena："
+set "RINBOX="
+set /p "RINBOX=同时让本机 Codex 能给对方的 Antigravity 发消息？[y/N]："
+set "RFLAG="
+if /i "%RINBOX%"=="y" set "RFLAG=-WithCodexInbox"
+%PS% "%ROOT%\remote.ps1" -Add -Target "%RTARGET%" -Name "%RNAME%" %RFLAG%
+exit /b
+:remote_remove
+set "RNAME="
+set /p "RNAME=要移除的名称："
+%PS% "%ROOT%\remote.ps1" -Remove -Name "%RNAME%"
+exit /b
 
 :bootstrap
 echo 当前目录没有插件文件，将安装到：

@@ -24,8 +24,9 @@ curl.exe -L -o "$env:TEMP\manage.cmd" https://raw.githubusercontent.com/Funny-ni
 | 4. 启动钉钉 | 在新窗口启动钉钉网关 |
 | 5. 更新 | `git pull` 到最新版并自动修复 |
 | 6. 卸载 | 停止相关进程、移除注册（自动备份），可选清除状态、删除插件目录 |
+| 7. 远程机器 | 添加/移除通过 SSH 连接的另一台电脑，见[跨机 SSH 模式](#可选环境变量与跨机-ssh-模式) |
 
-也可以带参数直接执行：`manage.cmd doctor|install|repair|dingtalk|start|update|uninstall`。
+也可以带参数直接执行：`manage.cmd doctor|install|repair|dingtalk|start|update|uninstall|remote`。
 
 ### 方式二：命令行
 
@@ -90,6 +91,14 @@ npm run doctor
 ---
 
 ## 可选环境变量与跨机 SSH 模式
+
+**推荐用 `manage.cmd` 菜单“7. 远程机器”添加另一台电脑**（对应脚本 [remote.ps1](remote.ps1)）。前提：对方已安装 codex-bridge，本机能用 ssh 免密登录对方（如通过 Tailscale）。输入 `用户名@IP` 和名称（如 `serena`）后，它会：
+
+1. 测试 ssh 免密登录，确认对方已安装并显示对方版本（比本机旧时提示更新）。
+2. 生成本机 Antigravity 插件 `plugins\codex-bridge-<名称>`，让本机 Antigravity 调用对方的 Codex。
+3. 可选：在本机 Codex 的 `config.toml` 添加 `[mcp_servers.agy_bridge_<名称>]`（修改前备份），让本机 Codex 给对方的 Antigravity 收件箱发消息。
+
+“移除”会删除上述两处配置。对方插件路径含空格时暂不支持。下面是手动配置说明。
 
 - `CODEX_BRIDGE_STATE_DIR` 指定项目绑定目录。默认保存到 `%USERPROFILE%\.gemini\codex-bridge\threads.json`。首次读取时若新文件不存在，优先复制当前插件目录的旧文件，其次查找默认插件安装目录。原文件保留。卸载前先运行 `npm run doctor` 验证迁移，并单独备份 `dingtalk/.env`。
 - `CODEX_HOME`：自定义 Codex 数据目录（默认 `~/.codex`）。
@@ -175,6 +184,33 @@ npm run doctor
 裸路径不会触发上传。每次最多 5 个文件，每个不超过 20 MB。允许图片 png、jpg、jpeg、gif、webp、bmp，以及文件 pdf、txt、md、log、csv、json、zip、docx、xlsx、pptx。钉钉可能另有限制。失败项会在文字末尾说明。显式标记会自动上传，请仅向可信账号开放，避免在回复中引用私密文件。
 
 新图片写入时会清理同一上传目录中修改时间超过 7 天的普通文件。请勿在上传目录长期保存资料。
+
+## 从旧版本（1.5.0 及以前）升级
+
+旧版没有 `manage.cmd` 和 `setup.ps1`，需要手动清理。先完全退出 Antigravity 和 Codex，关闭钉钉网关窗口，再按下表处理：
+
+| 路径 | 内容 | 处理 |
+| :--- | :--- | :--- |
+| `%USERPROFILE%\.gemini\config\plugins\codex-bridge` | 旧插件本体，含项目绑定 `threads.json`、钉钉 `dingtalk\.env` / `.state.json` / `node_modules` | **删除**。要保留绑定，先把其中的 `threads.json` 复制到 `%USERPROFILE%\.gemini\codex-bridge\`；要保留钉钉配置，先备份 `dingtalk\.env` |
+| `%USERPROFILE%\.gemini\config\plugins\codex-bridge-<名称>` | 手动建的远程 SSH 插件（如 `codex-bridge-serena`） | **删除**，重装后用菜单“7. 远程机器”重新添加 |
+| `%USERPROFILE%\.gemini\agy-bridge` | 收件箱状态（会话注册、收发队列） | 可删，重开 `/agy-inbox` 会自动重建 |
+| `%USERPROFILE%\.codex\config.toml` 中的 `[mcp_servers.agy_bridge]`，以及手写的 `agy_bridge_remote` 等段 | Codex 侧注册 | 重装回原位置可保留；插件路径变了或不再使用就删掉该段（先备份） |
+| `%USERPROFILE%\.codex\bin\codex.exe` | 为 SSH 场景复制的 Codex 副本 | 保留；`doctor` 提示过期时用 `setup.ps1 -CopyCodexExe` 刷新 |
+
+`%USERPROFILE%\.gemini\codex-bridge`（新版的绑定目录）不属于旧版残留，保留即可。
+
+一键清理（保留 Codex 注册和 `codex.exe` 副本）：
+
+```powershell
+$p = "$env:USERPROFILE\.gemini\config\plugins"
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match 'codex-bridge' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Get-ChildItem $p -Directory -Filter 'codex-bridge*' | Remove-Item -Recurse -Force
+Remove-Item -Recurse -Force "$env:USERPROFILE\.gemini\agy-bridge" -ErrorAction SilentlyContinue
+```
+
+清理后按[快速开始](#快速开始)安装。
+
+---
 
 ## 卸载 / 重装
 
