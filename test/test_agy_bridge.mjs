@@ -1,6 +1,6 @@
 import { materializeImages } from "../dist/shared.mjs";
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -117,7 +117,7 @@ test("end-to-end MCP ask, listener wakeup, and UTF-8 Chinese reply", async (t) =
     ["agy_list_sessions", "agy_ask", "agy_wait"]
   );
 
-  // Wait for listener to register in sessions.json
+  // Wait for listener to register
   const sessionsRes = await waitUntil(async () => {
     const r = await client.request("tools/call", { name: "agy_list_sessions", arguments: {} });
     const parsed = JSON.parse(r.content[0].text);
@@ -467,4 +467,38 @@ test("upload cleanup removes only expired regular files in the uploads directory
   assert.ok(fs.existsSync(saved));
   assert.ok(!fs.existsSync(path.join(dir, "old")));
   for (const name of ["new", "nested/old", "../old"]) assert.ok(fs.existsSync(path.join(dir, name)));
+});
+
+test("concurrent inboxes keep separate state and reject duplicate watchers", async (t) => {
+  const root = makeTempDir();
+  const env = { ...process.env, AGY_BRIDGE_DIR: root };
+  const client = new McpClient(env);
+  const old = { legacy: { sessionId: "legacy", status: "offline" }, a: { sessionId: "a", status: "offline" } };
+  fs.writeFileSync(path.join(root, "sessions.json"), JSON.stringify(old));
+  const children = ["a", "b"].map(id =>
+    spawn(process.execPath, [SERVER_PATH, "--listen", "--session", id], { env }));
+  t.after(() => {
+    client.close();
+    for (const child of children) if (child.exitCode === null) child.kill();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  let output = "";
+  children[0].stdout.on("data", data => output += data);
+  const done = new Promise(resolve => children[0].on("close", resolve));
+  const call = async (name, args) => JSON.parse((await client.request("tools/call",
+    { name, arguments: args })).content[0].text);
+  const sessions = await waitUntil(async () => {
+    const { sessions } = await call("agy_list_sessions", {});
+    return sessions.filter(s => s.effectiveStatus === "listening").length === 2 && sessions;
+  });
+  assert.equal(sessions.length, 3);
+  const duplicate = spawnSync(process.execPath, [SERVER_PATH, "--listen", "--session", "a"],
+    { env, timeout: 3000, encoding: "utf8" });
+  assert.equal(duplicate.status, 2);
+  assert.equal(JSON.parse(duplicate.stdout).error, "该会话已有监听进程 pid=" + children[0].pid);
+  await call("agy_ask", { sessionId: "a", message: "received", timeoutSeconds: 0 });
+  assert.equal(await done, 0);
+  assert.equal(JSON.parse(output).message, "received");
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, "sessions.json"))), old);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, "sessions/b.json"))).watcherPid, children[1].pid);
 });

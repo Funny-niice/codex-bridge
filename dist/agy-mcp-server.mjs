@@ -13,8 +13,8 @@ function getBridgeRoot() {
   return envDir ? path.resolve(envDir) : path.join(os.homedir(), ".gemini", "agy-bridge");
 }
 
-function getSessionsFile() {
-  return path.join(getBridgeRoot(), "sessions.json");
+export function getSessionsDir() {
+  return path.join(getBridgeRoot(), "sessions");
 }
 
 function safeId(sessionId) {
@@ -100,18 +100,48 @@ function effectiveStatus(entry) {
   return "offline";
 }
 
-function loadSessions() {
-  const data = readJsonSafe(getSessionsFile(), {});
+function legacySessions() {
+  const data = readJsonSafe(path.join(getBridgeRoot(), "sessions.json"), {});
   return data && typeof data === "object" && !Array.isArray(data) ? data : {};
 }
 
-function saveSessions(sessions) {
-  atomicWriteJson(getSessionsFile(), sessions);
+function updateSession(sessionId, change) {
+  const file = path.join(getSessionsDir(), safeId(sessionId) + ".json");
+  ensureDir(getSessionsDir());
+  // Serialize registration and status changes only for this window.
+  const lock = file + ".lock";
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.writeFileSync(lock, String(process.pid), { flag: "wx" });
+      break;
+    } catch (err) {
+      if (err.code !== "EEXIST" || attempt >= 50) throw err;
+      const owner = readJsonSafe(lock, null);
+      if (owner && !isPidAlive(owner)) fs.rmSync(lock, { force: true });
+      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  try {
+    const prev = readJsonSafe(file, null) ?? legacySessions()[sessionId];
+    const next = change(prev);
+    if (next) atomicWriteJson(file, next);
+    return next;
+  } finally {
+    fs.unlinkSync(lock);
+  }
 }
 
 export function listSessionsWithStatus() {
-  const sessions = loadSessions();
-  return Object.values(sessions)
+  const sessions = new Map(Object.entries(legacySessions()));
+  const dir = getSessionsDir();
+  if (fs.existsSync(dir)) {
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith(".json")) continue;
+      const entry = readJsonSafe(path.join(dir, name), null);
+      if (entry?.sessionId) sessions.set(entry.sessionId, entry);
+    }
+  }
+  return Array.from(sessions.values())
     .map((entry) => ({
       ...entry,
       effectiveStatus: effectiveStatus(entry),
@@ -336,18 +366,31 @@ function runListenMode(flags) {
   const inboxPath = path.join(queueDir, "inbox.jsonl");
 
   const now = new Date().toISOString();
-  const sessions = loadSessions();
-  const prev = sessions[sessionId] || {};
-  sessions[sessionId] = {
-    sessionId,
-    label: label || prev.label || "",
-    cwd: cwd || prev.cwd || "",
-    watcherPid: process.pid,
-    status: "listening",
-    registeredAt: prev.registeredAt || now,
-    lastSeenAt: now,
-  };
-  saveSessions(sessions);
+  const registered = updateSession(sessionId, (prev = {}) => {
+    if (prev.watcherPid !== process.pid && isPidAlive(prev.watcherPid)) {
+      console.log(JSON.stringify({ status: "error", sessionId, error: `该会话已有监听进程 pid=${prev.watcherPid}` }));
+      return null;
+    }
+    return {
+      sessionId,
+      label: label || prev.label || "",
+      cwd: cwd || prev.cwd || "",
+      watcherPid: process.pid,
+      status: "listening",
+      registeredAt: prev.registeredAt || now,
+      lastSeenAt: now,
+    };
+  });
+  if (!registered) {
+    process.exitCode = 2;
+    return;
+  }
+
+  const markStatus = status => updateSession(sessionId, prev =>
+    prev?.watcherPid === process.pid
+      ? { ...prev, status, watcherPid: null, lastSeenAt: new Date().toISOString() }
+      : null
+  );
 
   let finished = false;
   let watcher = null;
@@ -373,13 +416,7 @@ function runListenMode(flags) {
     finished = true;
     cleanupHandles();
     try {
-      const latest = loadSessions();
-      if (latest[sessionId] && latest[sessionId].watcherPid === process.pid) {
-        latest[sessionId].status = "offline";
-        latest[sessionId].watcherPid = null;
-        latest[sessionId].lastSeenAt = new Date().toISOString();
-        saveSessions(latest);
-      }
+      markStatus("offline");
     } catch {
       // ignore
     }
@@ -402,13 +439,7 @@ function runListenMode(flags) {
 
     atomicWriteJson(cursorPath, { offset: next.offset });
 
-    const latest = loadSessions();
-    if (latest[sessionId]) {
-      latest[sessionId].status = "busy";
-      latest[sessionId].watcherPid = null;
-      latest[sessionId].lastSeenAt = new Date().toISOString();
-      saveSessions(latest);
-    }
+    markStatus("busy");
 
     const payload = {
       event: "incoming_message",
@@ -475,11 +506,7 @@ async function runReplyMode(flags) {
     repliedAt: now,
   });
 
-  const sessions = loadSessions();
-  if (sessions[sessionId]) {
-    sessions[sessionId].lastSeenAt = now;
-    saveSessions(sessions);
-  }
+  updateSession(sessionId, prev => prev && { ...prev, lastSeenAt: now });
 
   let callbackResult = null;
   const cb = popCallback(sessionId, requestId);
