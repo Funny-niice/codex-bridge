@@ -1,0 +1,10 @@
+{
+  "name": "codex-bridge",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test",
+    "doctor": "node dist/doctor.mjs"
+  }
+}
