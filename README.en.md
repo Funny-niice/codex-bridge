@@ -140,3 +140,12 @@ Reference files on the gateway computer explicitly in the agent reply. Both dire
 Bare paths do not trigger uploads. Each reply can send up to five files of up to 20 MB each. Images can be png, jpg, jpeg, gif, webp or bmp. Other files can be pdf, txt, md, log, csv, json, zip, docx, xlsx or pptx. DingTalk may impose lower limits. The text reply lists failed attachments. Explicit references trigger automatic uploads, so restrict access to trusted users and keep private files out of replies.
 
 Writing a new image removes regular files last modified over seven days ago from the same upload directory. Keep permanent files elsewhere.
+
+## Uninstall and reinstall
+
+1. Commit and push any source changes you want to keep to your own remote. Back up `dingtalk/.env` outside the checkout. Never commit secrets. Run `npm run doctor` to verify binding migration. The gateway keeps `.env`, `.state.json` and `uploads/` in `dingtalk/`. Back up routes and images separately if needed.
+2. Run `.\setup.ps1 -Uninstall` from the plugin root. It backs up `config.toml` before removing `[mcp_servers.agy_bridge]` and stops listeners, waiters and the gateway launched with absolute script paths in this checkout. The checkout and `~/.codex/bin/codex.exe` remain.
+3. To erase shared data, use `.\setup.ps1 -Uninstall -PurgeState` in step 2. It lists and deletes the inbox directory (default `%USERPROFILE%\.gemini\agy-bridge`), the shared binding directory and `~/.codex/bridge-uploads`. Environment overrides apply. This affects every installation sharing these directories. Any remaining legacy `threads.json` may be imported again.
+4. Close Antigravity and Codex, leave the checkout and delete the old plugin folder. Repeat the `git clone` step in [Quick start](#quick-start), enter the new checkout and run `.\setup.ps1 -RegisterAgyBridge`. Add `-SetupDingTalk` if needed and restore your backed-up `.env`. Finish with `npm run doctor`.
+
+If the registered command is missing or points elsewhere, verify the intended installation. Use `.\setup.ps1 -RegisterAgyBridge -Force` to back up the config and replace only `command`. Check any SSH arguments first because existing arguments are preserved.

@@ -154,3 +154,12 @@ npm run doctor
 裸路径不会触发上传。每次最多 5 个文件，每个不超过 20 MB。允许图片 png、jpg、jpeg、gif、webp、bmp，以及文件 pdf、txt、md、log、csv、json、zip、docx、xlsx、pptx。钉钉可能另有限制。失败项会在文字末尾说明。显式标记会自动上传，请仅向可信账号开放，避免在回复中引用私密文件。
 
 新图片写入时会清理同一上传目录中修改时间超过 7 天的普通文件。请勿在上传目录长期保存资料。
+
+## 卸载 / 重装
+
+1. 如有需要保留的源码改动，先提交并推送到自己的远端。单独备份 `dingtalk/.env` 到插件目录之外，切勿将密钥提交到 Git。运行 `npm run doctor` 确认绑定已迁移。钉钉的 `.env`、`.state.json` 和 `uploads/` 仍在 `dingtalk/`，需要保留的路由和图片也要备份。
+2. 在待卸载的插件根目录运行 `.\setup.ps1 -Uninstall`。脚本在修改前备份 `config.toml`，移除 `[mcp_servers.agy_bridge]`，停止从本目录绝对路径启动的收件箱监听、Codex 等待和钉钉网关。保留插件目录和 `~/.codex/bin/codex.exe`。
+3. 默认保留状态。仅当要清空数据时，才将上一步命令改为 `.\setup.ps1 -Uninstall -PurgeState`。脚本会先列出再删除收件箱目录（默认 `%USERPROFILE%\.gemini\agy-bridge`）、统一绑定目录和 `~/.codex/bridge-uploads`。环境变量覆盖也会生效。多个安装共用这些目录时会一起受影响。旧插件的 `threads.json` 如果仍在，下次读取可能再次迁移。
+4. 关闭 Antigravity 和 Codex，离开并删除旧插件目录。按[快速开始](#快速开始)重新 `git clone`，进入新目录，运行 `.\setup.ps1 -RegisterAgyBridge`。需要钉钉时加 `-SetupDingTalk`，恢复备份的 `.env`。最后运行 `npm run doctor`。
+
+如果安装时提示已有命令路径失效或指向其他安装，核对后可用 `.\setup.ps1 -RegisterAgyBridge -Force` 备份并仅替换 `command`。原有参数仍会保留，请先检查远程 SSH 配置。
