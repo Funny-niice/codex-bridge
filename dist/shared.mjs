@@ -23,6 +23,28 @@ export function getCodexHome() {
     : path.join(os.homedir(), ".codex");
 }
 
+export async function installedCodexExe() {
+  const { stdout } = await execFileAsync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "(Get-AppxPackage OpenAI.Codex | Select-Object -First 1).InstallLocation",
+    ],
+    { windowsHide: true, timeout: 15000 }
+  );
+  const installLoc = stdout.trim();
+  if (!installLoc) {
+    throw new Error("Codex Desktop app package (OpenAI.Codex) was not found.");
+  }
+  const exePath = path.join(installLoc, "app", "resources", "codex.exe");
+  if (!fs.existsSync(exePath)) {
+    throw new Error(`Codex executable not found at: ${exePath}`);
+  }
+  return exePath;
+}
+
 export async function resolveCodexExe(forceRefresh = false) {
   if (process.env.CODEX_EXE) {
     if (fs.existsSync(process.env.CODEX_EXE)) return process.env.CODEX_EXE;
@@ -40,24 +62,7 @@ export async function resolveCodexExe(forceRefresh = false) {
       return localCopy;
     }
 
-    const { stdout } = await execFileAsync(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "(Get-AppxPackage OpenAI.Codex | Select-Object -First 1).InstallLocation",
-      ],
-      { windowsHide: true, timeout: 15000 }
-    );
-    const installLoc = stdout.trim();
-    if (!installLoc) {
-      throw new Error("Codex Desktop app package (OpenAI.Codex) was not found.");
-    }
-    const exePath = path.join(installLoc, "app", "resources", "codex.exe");
-    if (!fs.existsSync(exePath)) {
-      throw new Error(`Codex executable not found at: ${exePath}`);
-    }
+    const exePath = await installedCodexExe();
     cachedCodexExe = exePath;
     return exePath;
   }

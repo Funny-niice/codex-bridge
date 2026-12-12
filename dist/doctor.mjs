@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getCodexHome, resolveCodexExe } from "./shared.mjs";
+import { getCodexHome, installedCodexExe, resolveCodexExe } from "./shared.mjs";
 import { walkJsonlFiles, loadBindings, THREADS_FILE } from "./mcp-server.mjs";
 import { getSessionsDir, listSessionsWithStatus } from "./agy-mcp-server.mjs";
 import { loadDotEnv } from "../dingtalk/src/router.mjs";
@@ -25,6 +25,21 @@ try {
   else ok("Codex " + exe);
 } catch {
   fail("未找到 codex.exe，请安装 Codex Desktop 或设置 CODEX_EXE。");
+}
+
+const localExe = path.join(home, "bin", "codex.exe");
+if (process.platform === "win32" && fs.existsSync(localExe)) {
+  try {
+    const installed = fs.statSync(await installedCodexExe());
+    const local = fs.statSync(localExe);
+    if (local.size !== installed.size || local.mtimeMs !== installed.mtimeMs) {
+      warn("Codex 已更新，请重新运行 setup.ps1 -CopyCodexExe");
+    } else {
+      ok("codex.exe 副本与安装版一致");
+    }
+  } catch {
+    warn("无法核对 codex.exe 副本，请检查 WindowsApps 安装版。");
+  }
 }
 
 const dir = path.join(home, "sessions");

@@ -20,7 +20,7 @@ npm run doctor
 [setup.ps1](setup.ps1) supports Windows PowerShell 5.1 and runs diagnostics at the end. With no switches it only checks the environment. Combine switches as needed.
 
 - `-RegisterAgyBridge` backs up an existing `~/.codex/config.toml` with a timestamp before adding the inbox command for this checkout. Existing registrations keep their original path.
-- `-CopyCodexExe` copies the WindowsApps executable into `~/.codex/bin` for SSH use if the destination is missing.
+- `-CopyCodexExe` copies the WindowsApps executable into `~/.codex/bin` for SSH use, replacing an existing copy. Diagnostics compare file size and modification time.
 - `-SetupDingTalk` creates `dingtalk/.env` if missing and installs gateway dependencies. The core servers require no install.
 
 Verify the plugin under **Customizations → Installed** in Antigravity and open a new session. Restart Codex to load the inbox tools. Run `npm run doctor` to check configuration again and `npm test` for all tests.

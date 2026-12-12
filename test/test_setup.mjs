@@ -20,6 +20,9 @@ test("Windows setup backs up only changes and limits uninstall to this checkout"
   const launcher = path.join(root, "dist/agy-run.cmd");
   const local = path.join(home, "bin/codex.exe");
   for (const file of [launcher, local, path.join(root, "dist/doctor.mjs")]) fs.writeFileSync(file, "");
+  const source = path.join(root, "WindowsApps", "stub", "codex.exe");
+  fs.mkdirSync(path.dirname(source), { recursive: true });
+  fs.writeFileSync(source, "new version");
   const before = "[other]\nx = 1\n";
   const after = "[mcp_servers.agy_bridge_remote]\ncommand = 'ssh'\n";
   const original = before + "[mcp_servers.agy_bridge]\ncommand = 'old.cmd'\nargs = []\n" + after;
@@ -37,14 +40,17 @@ test("Windows setup backs up only changes and limits uninstall to this checkout"
     & .\setup.ps1 `;
   const run = flags => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", mock + flags], {
     cwd: root, encoding: "utf8", windowsHide: true,
-    env: { ...process.env, TEST_ROOT: root, CODEX_HOME: home, AGY_BRIDGE_DIR: inbox, CODEX_BRIDGE_STATE_DIR: state },
+    env: { ...process.env, TEST_ROOT: root, CODEX_EXE: source, CODEX_HOME: home, AGY_BRIDGE_DIR: inbox, CODEX_BRIDGE_STATE_DIR: state },
   });
   assert.match(run("-RegisterAgyBridge"), /Expected/);
   assert.equal(fs.readFileSync(config, "utf8"), original);
   run("-RegisterAgyBridge -Force");
   const updated = fs.readFileSync(config, "utf8");
   assert.equal(updated, original.replace("'old.cmd'", JSON.stringify(launcher)));
-  run("-RegisterAgyBridge");
+  assert.equal(fs.statSync(local).size, 0);
+  run("-RegisterAgyBridge -CopyCodexExe");
+  assert.equal(fs.readFileSync(local, "utf8"), "new version");
+  assert.equal(fs.statSync(local).mtimeMs, fs.statSync(source).mtimeMs);
   const output = run("-Uninstall");
   assert.deepEqual(output.match(/mock-stop=\d/g), ["mock-stop=1", "mock-stop=2", "mock-stop=3"]);
   assert.equal(fs.readFileSync(config, "utf8"), before + after);

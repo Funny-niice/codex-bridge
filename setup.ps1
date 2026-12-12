@@ -145,15 +145,15 @@ if ($Uninstall) {
     exit 0
 }
 
-if ($CopyCodexExe -and -not (Test-Path -LiteralPath $localExe)) {
+if ($CopyCodexExe) {
     $source = $env:CODEX_EXE
-    if (-not $source) {
+    if (!$source -or $source -notmatch '\\WindowsApps\\') {
         $app = Get-AppxPackage OpenAI.Codex | Select-Object -First 1
         if ($app) { $source = Join-Path $app.InstallLocation 'app\resources\codex.exe' }
     }
     if ($source -match '\\WindowsApps\\' -and (Test-Path -LiteralPath $source -PathType Leaf)) {
         [IO.Directory]::CreateDirectory((Split-Path -Parent $localExe)) | Out-Null
-        [IO.File]::Copy($source, $localExe, $false)
+        [IO.File]::Copy($source, $localExe, $true)
         Write-Host "Copied codex.exe to $localExe"
     } else {
         Write-Warning 'No WindowsApps copy selected. Skipping copy.'

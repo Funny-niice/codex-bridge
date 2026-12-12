@@ -20,7 +20,7 @@ npm run doctor
 [setup.ps1](setup.ps1) 支持 Windows PowerShell 5.1，每次运行最后都会自检。无参数时只检查环境。可按需组合以下开关。
 
 - `-RegisterAgyBridge` 在修改已有 `~/.codex/config.toml` 前创建带时间戳的备份，追加指向本仓库的收件箱配置。已有同名配置时保留原路径。
-- `-CopyCodexExe` 在 SSH 无法启动 WindowsApps 中的 Codex 时，将程序复制到 `~/.codex/bin`。已有文件不会覆盖。
+- `-CopyCodexExe` 在 SSH 无法启动 WindowsApps 中的 Codex 时，将程序复制到 `~/.codex/bin`。再次运行此开关会覆盖旧副本。自检按文件大小和修改时间判断是否需要更新。
 - `-SetupDingTalk` 仅在缺失时创建 `dingtalk/.env`，并安装网关依赖。核心服务无需安装依赖。
 
 在 Antigravity 的 **Customizations → Installed** 确认插件已启用，打开新会话。重启 Codex 后可调用收件箱工具。用 `npm run doctor` 复查环境，`npm test` 运行全部测试。
