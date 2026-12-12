@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { callMcpTool, parseCommand, resolveCodexSelector } from "../src/router.mjs";
+import { callMcpTool, extractMessageText, parseCommand, resolveCodexSelector } from "../src/router.mjs";
 
 const AGY_MCP = fileURLToPath(new URL("../../dist/agy-mcp-server.mjs", import.meta.url));
 const CODEX_MCP = fileURLToPath(new URL("../../dist/mcp-server.mjs", import.meta.url));
@@ -82,4 +82,30 @@ test("callMcpTool parses codex_list_threads bindings object and discoveredSessio
   assert.equal(typeof res.bindings, "object");
   assert.ok(!Array.isArray(res.bindings));
   assert.ok(Array.isArray(res.discoveredSessions));
+});
+
+test("extractMessageText and #target selector support richText and audio messages", () => {
+  assert.equal(extractMessageText({ text: { content: " /list " } }), "/list");
+  assert.equal(
+    extractMessageText({
+      msgtype: "richText",
+      content: {
+        richText: [
+          { text: "/agy @bfdc4d96-8fe4-4345-b363-3546b6ddfb3b " },
+          { text: "汇总下今天更新了什么" },
+        ],
+      },
+    }),
+    "/agy @bfdc4d96-8fe4-4345-b363-3546b6ddfb3b 汇总下今天更新了什么"
+  );
+  assert.equal(
+    extractMessageText({ msgtype: "audio", content: { recognition: "帮我看看日志" } }),
+    "帮我看看日志"
+  );
+  assert.deepEqual(parseCommand("/agy #rxjh-guaji 汇总下今天更新了什么"), {
+    kind: "ask",
+    target: "agy",
+    selector: "rxjh-guaji",
+    message: "汇总下今天更新了什么",
+  });
 });

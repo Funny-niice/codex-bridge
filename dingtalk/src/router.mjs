@@ -2,6 +2,26 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 
 /**
+ * Extract plain text from DingTalk robot payload (supports text, richText, and audio recognition).
+ */
+export function extractMessageText(data) {
+  if (typeof data?.text?.content === "string" && data.text.content.trim()) {
+    return data.text.content.trim();
+  }
+  if (Array.isArray(data?.content?.richText)) {
+    const joined = data.content.richText
+      .map((item) => (typeof item?.text === "string" ? item.text : ""))
+      .join("")
+      .trim();
+    if (joined) return joined;
+  }
+  if (typeof data?.content?.recognition === "string" && data.content.recognition.trim()) {
+    return data.content.recognition.trim();
+  }
+  return "";
+}
+
+/**
  * Parse incoming DingTalk message text into a structured routing command.
  */
 export function parseCommand(rawText, defaults = {}) {
@@ -42,7 +62,7 @@ function parseTargetBody(target, body) {
   if (!trimmed) {
     return { kind: "ask", target, selector: "", message: "" };
   }
-  if (trimmed.startsWith("@")) {
+  if (trimmed.startsWith("@") || trimmed.startsWith("#")) {
     const spaceIdx = trimmed.search(/\s/);
     if (spaceIdx === -1) {
       return { kind: "ask", target, selector: trimmed.slice(1), message: "" };

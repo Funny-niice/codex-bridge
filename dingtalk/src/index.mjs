@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { askAntigravity, askCodex, callMcpTool, parseCommand } from "./router.mjs";
+import { askAntigravity, askCodex, callMcpTool, extractMessageText, parseCommand } from "./router.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -63,9 +63,9 @@ const HELP_TEXT = [
   "### 钉钉 AI 桥接指令",
   "- `/list` 或 `/status`：查看在线 Antigravity 会话与 Codex 线程",
   "- `/codex <问题>`：向默认 Codex 会话提问",
-  "- `/codex @<threadId或路径> <问题>`：向指定 Codex 会话提问",
+  "- `/codex #<项目或ID> <问题>`（或 `@`）：向指定 Codex 会话提问",
   "- `/agy <问题>`：向在线 Antigravity 活窗口提问（需先开启 `/agy-inbox`）",
-  "- `/agy @<label|cwd|sessionId> <问题>`：向指定 Antigravity 窗口提问",
+  "- `/agy #<标签或ID> <问题>`（或 `@`）：向指定 Antigravity 窗口提问",
   `- 直接发消息（无前缀）：默认转发给 \`${DEFAULT_TARGET}\``,
 ].join("\n");
 
@@ -180,13 +180,14 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     return;
   }
 
-  const rawText = data?.text?.content || "";
+  const rawText = extractMessageText(data);
+  const msgtype = data?.msgtype || "unknown";
   const senderStaffId = data?.senderStaffId || "";
   const senderNick = data?.senderNick || "";
   const webhook = data?.sessionWebhook || "";
 
   console.log(
-    `[DingTalk] senderStaffId=${senderStaffId} nick=${senderNick} text=${JSON.stringify(rawText.slice(0, 80))}`
+    `[DingTalk] msgtype=${msgtype} senderStaffId=${senderStaffId} nick=${senderNick} text=${JSON.stringify(rawText.slice(0, 80))}`
   );
 
   if (ALLOWED_SENDERS.size > 0 && !ALLOWED_SENDERS.has(senderStaffId)) {
