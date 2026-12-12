@@ -8,6 +8,27 @@
 
 ## 快速开始
 
+### 方式一：管理工具（推荐）
+
+下载 [manage.cmd](manage.cmd) 后双击运行。没有安装过时，它会自动克隆到 Antigravity 插件目录并完成注册；装好之后，在插件目录双击 `manage.cmd` 打开菜单：
+
+```powershell
+curl.exe -L -o "$env:TEMP\manage.cmd" https://raw.githubusercontent.com/Funny-niice/codex-bridge/main/manage.cmd; & "$env:TEMP\manage.cmd"
+```
+
+| 菜单 | 作用 |
+| :--- | :--- |
+| 1. 检查 | 运行 `doctor` 自检 |
+| 2. 安装/修复 | 注册或修复 `agy_bridge`；已配置钉钉时更新依赖；已有 `~/.codex/bin/codex.exe` 时刷新副本 |
+| 3. 配置钉钉 | 生成 `dingtalk/.env`、安装依赖，用记事本打开填写后自动复查 |
+| 4. 启动钉钉 | 在新窗口启动钉钉网关 |
+| 5. 更新 | `git pull` 到最新版并自动修复 |
+| 6. 卸载 | 停止相关进程、移除注册（自动备份），可选清除状态、删除插件目录 |
+
+也可以带参数直接执行：`manage.cmd doctor|install|repair|dingtalk|start|update|uninstall`。
+
+### 方式二：命令行
+
 首次安装时，在 PowerShell 中克隆到 Antigravity 插件目录。已有仓库可直接进入仓库根目录，从第三行开始。
 
 ```powershell
@@ -156,6 +177,8 @@ npm run doctor
 新图片写入时会清理同一上传目录中修改时间超过 7 天的普通文件。请勿在上传目录长期保存资料。
 
 ## 卸载 / 重装
+
+最简单的方式：在插件目录运行 `manage.cmd`，选择“6. 卸载”（可同时删除插件目录），再按[快速开始](#快速开始)重新安装。下面是手动步骤。
 
 1. 如有需要保留的源码改动，先提交并推送到自己的远端。单独备份 `dingtalk/.env` 到插件目录之外，切勿将密钥提交到 Git。运行 `npm run doctor` 确认绑定已迁移。钉钉的 `.env`、`.state.json` 和 `uploads/` 仍在 `dingtalk/`，需要保留的路由和图片也要备份。
 2. 在待卸载的插件根目录运行 `.\setup.ps1 -Uninstall`。脚本在修改前备份 `config.toml`，移除 `[mcp_servers.agy_bridge]`，停止从本目录绝对路径启动的收件箱监听、Codex 等待和钉钉网关。保留插件目录和 `~/.codex/bin/codex.exe`。

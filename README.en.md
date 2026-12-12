@@ -8,6 +8,18 @@ Zero-dependency local MCP plugin for **Google Antigravity** to collaborate direc
 
 ## Quick start
 
+### Option 1: management tool (recommended)
+
+Download [manage.cmd](manage.cmd) and double-click it. If the plugin is not installed yet, it clones into the Antigravity plugin directory and registers everything; afterwards, double-click `manage.cmd` in the plugin directory to open the menu:
+
+```powershell
+curl.exe -L -o "$env:TEMP\manage.cmd" https://raw.githubusercontent.com/Funny-niice/codex-bridge/main/manage.cmd; & "$env:TEMP\manage.cmd"
+```
+
+Menu: 1 check (`doctor`), 2 install/repair, 3 configure DingTalk, 4 start the DingTalk gateway, 5 update (`git pull` + repair), 6 uninstall (optionally purge state and delete the plugin directory). Non-interactive: `manage.cmd doctor|install|repair|dingtalk|start|update|uninstall`.
+
+### Option 2: command line
+
 Clone into the Antigravity plugin directory in PowerShell. For an existing checkout, start at line three from the repository root.
 
 ```powershell
@@ -142,6 +154,8 @@ Bare paths do not trigger uploads. Each reply can send up to five files of up to
 Writing a new image removes regular files last modified over seven days ago from the same upload directory. Keep permanent files elsewhere.
 
 ## Uninstall and reinstall
+
+Easiest: run `manage.cmd` in the plugin directory, choose "6" (it can also delete the plugin directory), then reinstall via [Quick start](#quick-start). Manual steps follow.
 
 1. Commit and push any source changes you want to keep to your own remote. Back up `dingtalk/.env` outside the checkout. Never commit secrets. Run `npm run doctor` to verify binding migration. The gateway keeps `.env`, `.state.json` and `uploads/` in `dingtalk/`. Back up routes and images separately if needed.
 2. Run `.\setup.ps1 -Uninstall` from the plugin root. It backs up `config.toml` before removing `[mcp_servers.agy_bridge]` and stops listeners, waiters and the gateway launched with absolute script paths in this checkout. The checkout and `~/.codex/bin/codex.exe` remain.

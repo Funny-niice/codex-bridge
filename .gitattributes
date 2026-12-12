@@ -1,0 +1,2 @@
+# Windows batch files misparse labels with LF-only endings; keep CRLF in the repo so raw downloads work too.
+*.cmd -text
