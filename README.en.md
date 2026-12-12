@@ -6,6 +6,7 @@ Zero-dependency local MCP plugin for **Google Antigravity** to collaborate direc
 
 ## Features
 
+- **Bidirectional Mode: Codex → Antigravity Live-Window Inbox (`v1.3.0`)**: Adds `agy-mcp-server.mjs` and the `/agy-inbox` skill so Codex Desktop can call `agy_ask` to message an open Antigravity live window with **zero idle LLM token consumption**, targeting by `sessionId` / `cwd` / `label` locally or over Tailscale SSH.
 - **Remote SSH Passthrough (`v1.2.1`)**: Run Antigravity (Machine A) and Codex Desktop (Machine B) on separate Windows machines over Tailscale/LAN. With `--ssh-target <user>@<tailscale-ip>` (or `CODEX_BRIDGE_SSH_TARGET`) and `dist/run.cmd` (auto-detecting bundled `dist/node.exe`, `%ProgramFiles%\nodejs\node.exe`, or `node`), `wait_command` (including `--wait` timeout follow-ups) automatically preserves `ssh -o BatchMode=yes` and `--ssh-target` for non-blocking remote background waits.
 - **Non-Blocking Chat While Waiting (`v1.1.0`)**:
   - `codex_ask` defaults to a **3-second short wait** (instant answers return right away; longer Codex turns return `status: "queued"` + a ready-to-run `wait_command` without locking the chat).
@@ -70,3 +71,37 @@ Then open a **new session** in Antigravity (or check **Customizations → Instal
     }
   }
   ```
+
+## Bidirectional Mode: Codex → Antigravity Live-Window Inbox (`v1.3.0`)
+
+Allows **Codex Desktop** to send messages directly to an open **Google Antigravity** live conversation and wait for replies, with **zero idle LLM token consumption**.
+
+1. **Arm / pause the inbox in Antigravity**:
+   - Start: Run `/agy-inbox` or say *"开启收件箱监听"* in the target window (0-token idle wait).
+   - Pause / resume: Say *"停止收件箱监听"* / *"继续监听"*.
+   - Multi-window targeting: Codex can target by `sessionId`, `cwd`, or `label` (optional when only one session is active).
+2. **Register `agy_bridge` in Codex's `~/.codex/config.toml` (local)**:
+   ```toml
+   [mcp_servers.agy_bridge]
+   command = 'C:\Users\<your-user>\.gemini\config\plugins\codex-bridge\dist\agy-run.cmd'
+   args = []
+   startup_timeout_sec = 30
+   tool_timeout_sec = 300
+   ```
+3. **Cross-machine Tailscale SSH mode** (Codex on Machine B, Antigravity on Machine A):
+   ```toml
+   [mcp_servers.agy_bridge_remote]
+   command = "ssh"
+   args = [
+     "-o", "BatchMode=yes",
+     "-o", "ServerAliveInterval=30",
+     "<user>@<tailscale-ip>",
+     "C:\\Users\\<machine-a-user>\\.gemini\\config\\plugins\\codex-bridge\\dist\\agy-run.cmd"
+   ]
+   startup_timeout_sec = 30
+   tool_timeout_sec = 300
+   ```
+4. **MCP tools exposed to Codex**: `agy_list_sessions`, `agy_ask`, `agy_wait`.
+5. **Optional env & tests**:
+   - `AGY_BRIDGE_DIR`: Override the inbox state/queue directory (default `%USERPROFILE%\.gemini\agy-bridge`).
+   - Run tests: `node --test test/test_agy_bridge.mjs`.

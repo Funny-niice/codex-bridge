@@ -8,6 +8,7 @@
 
 ## 核心特性
 
+- **双向通信：Codex → Antigravity 活窗口收件箱（`v1.3.0`）**：新增 `agy-mcp-server.mjs` 与 `/agy-inbox` Skill，支持从 Codex 桌面端通过 `agy_ask` 主动向 Antigravity 正在打开的活窗口发消息并等待回复；闲置监听期间 **0 Token 消耗**，支持按 `sessionId` / `cwd` / `label` 精准路由，同时兼容本机与 Tailscale SSH 跨机调用。
 - **跨电脑 SSH 透传（`v1.2.1`）**：支持 Antigravity（A 机）与 Codex 桌面端（B 机）分离部署（如通过 Tailscale 组网）。通过 `--ssh-target <user>@<tailscale-ip>`（或环境变量 `CODEX_BRIDGE_SSH_TARGET`）与内置 `dist/run.cmd`（自动探测同目录 `dist/node.exe`、`%ProgramFiles%\nodejs\node.exe` 或全局 `node`），`wait_command`（含 `--wait` 超时续等）会自动附带 `ssh -o BatchMode=yes` 与 `--ssh-target` 前缀，实现跨机后台无阻塞等待。
 - **边等边聊 + 自动唤醒（`v1.1.0`）**：
   - `codex_ask` 默认只短等 **3 秒**（简单问题秒回；长任务立刻返回 `status: "queued"` 与 `wait_command`，绝不卡死主对话）。
@@ -91,3 +92,39 @@ git clone https://github.com/Funny-niice/codex-bridge.git "$env:USERPROFILE\.gem
     }
   }
   ```
+
+---
+
+## 双向通信：Codex → Antigravity 活窗口收件箱（`v1.3.0`）
+
+支持从 **Codex 桌面端** 主动向 **Antigravity 正在打开的活窗口** 发送消息并等待回复，闲置等待期间 **0 Token 消耗**。
+
+1. **在 Antigravity 窗口开启/暂停监听**：
+   - 开启：输入 `/agy-inbox` 或对它说 `“开启收件箱监听”`（自动挂起后台只读监听，不设超时唤醒，闲置 0 Token）。
+   - 暂停 / 恢复：说 `“停止收件箱监听”` / `“继续监听”`。
+   - 多窗口路由：Codex 可按 `sessionId`、`cwd`（工作区路径）或 `label`（标签）精准发给指定窗口；仅有一个在线窗口时可省略。
+2. **在本机 Codex 的 `~/.codex/config.toml` 中注册 `agy_bridge`**：
+   ```toml
+   [mcp_servers.agy_bridge]
+   command = 'C:\Users\<你的用户名>\.gemini\config\plugins\codex-bridge\dist\agy-run.cmd'
+   args = []
+   startup_timeout_sec = 30
+   tool_timeout_sec = 300
+   ```
+3. **跨电脑 Tailscale SSH 模式**（Codex 在 B 机，Antigravity 在 A 机）：
+   ```toml
+   [mcp_servers.agy_bridge_remote]
+   command = "ssh"
+   args = [
+     "-o", "BatchMode=yes",
+     "-o", "ServerAliveInterval=30",
+     "<user>@<tailscale-ip>",
+     "C:\\Users\\<A机用户名>\\.gemini\\config\\plugins\\codex-bridge\\dist\\agy-run.cmd"
+   ]
+   startup_timeout_sec = 30
+   tool_timeout_sec = 300
+   ```
+4. **提供的 MCP 工具**：`agy_list_sessions`、`agy_ask`、`agy_wait`。
+5. **可选环境变量与测试**：
+   - `AGY_BRIDGE_DIR`：自定义收件箱状态与队列目录（默认 `%USERPROFILE%\.gemini\agy-bridge`）。
+   - 运行自动化测试：`node --test test/test_agy_bridge.mjs`。

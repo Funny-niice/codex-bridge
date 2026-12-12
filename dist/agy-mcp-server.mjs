@@ -1,0 +1,754 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const DEFAULT_PROTOCOL_VERSION = "2024-11-05";
+const BUSY_TTL_MS = 10 * 60 * 1000;
+
+function getBridgeRoot() {
+  const envDir = process.env.AGY_BRIDGE_DIR?.trim();
+  return envDir ? path.resolve(envDir) : path.join(os.homedir(), ".gemini", "agy-bridge");
+}
+
+function getSessionsFile() {
+  return path.join(getBridgeRoot(), "sessions.json");
+}
+
+function safeId(sessionId) {
+  return String(sessionId).replace(/[^A-Za-z0-9._-]+/g, "_") || "default";
+}
+
+function getQueueDir(sessionId) {
+  return path.join(getBridgeRoot(), "queues", safeId(sessionId));
+}
+
+function ensureDir(dirPath) {
+  fs.mkdirSync(dirPath, { recursive: true });
+}
+
+function atomicWriteJson(filePath, data) {
+  ensureDir(path.dirname(filePath));
+  const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + "\n", "utf8");
+  fs.renameSync(tmpPath, filePath);
+}
+
+function readJsonSafe(filePath, fallback) {
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    const raw = fs.readFileSync(filePath, "utf8").trim();
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function readJsonl(filePath) {
+  if (!fs.existsSync(filePath)) return [];
+  const raw = fs.readFileSync(filePath, "utf8");
+  const out = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      out.push(JSON.parse(trimmed));
+    } catch {
+      // ignore malformed trailing line
+    }
+  }
+  return out;
+}
+
+function appendJsonl(filePath, record) {
+  ensureDir(path.dirname(filePath));
+  fs.appendFileSync(filePath, JSON.stringify(record) + "\n", "utf8");
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function effectiveStatus(entry) {
+  if (!entry || typeof entry !== "object") return "offline";
+  if (entry.status === "listening") {
+    return isPidAlive(entry.watcherPid) ? "listening" : "offline";
+  }
+  if (entry.status === "busy") {
+    const lastMs = Date.parse(entry.lastSeenAt || "");
+    if (!Number.isNaN(lastMs) && Date.now() - lastMs <= BUSY_TTL_MS) {
+      return "busy";
+    }
+    return "offline";
+  }
+  return "offline";
+}
+
+function loadSessions() {
+  const data = readJsonSafe(getSessionsFile(), {});
+  return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+}
+
+function saveSessions(sessions) {
+  atomicWriteJson(getSessionsFile(), sessions);
+}
+
+function listSessionsWithStatus() {
+  const sessions = loadSessions();
+  return Object.values(sessions)
+    .map((entry) => ({
+      ...entry,
+      effectiveStatus: effectiveStatus(entry),
+    }))
+    .sort((a, b) => String(b.lastSeenAt || "").localeCompare(String(a.lastSeenAt || "")));
+}
+
+function normalizeCwd(p) {
+  if (!p) return "";
+  return String(p).replace(/[\\/]+$/, "").toLowerCase();
+}
+
+function resolveSession({ sessionId, cwd, label }) {
+  const all = listSessionsWithStatus();
+  if (sessionId) {
+    const found = all.find((s) => s.sessionId === sessionId);
+    if (!found) {
+      return { error: `未找到 sessionId="${sessionId}" 的 Antigravity 会话。` };
+    }
+    return { session: found };
+  }
+
+  const pickBest = (candidates) => {
+    const active = candidates.filter((s) => s.effectiveStatus !== "offline");
+    return active[0] || candidates[0];
+  };
+
+  if (cwd) {
+    const targetCwd = normalizeCwd(cwd);
+    const matches = all.filter((s) => normalizeCwd(s.cwd) === targetCwd);
+    if (matches.length === 0) {
+      return { error: `未找到 cwd="${cwd}" 对应的 Antigravity 会话。`, available: all };
+    }
+    return { session: pickBest(matches) };
+  }
+
+  if (label) {
+    const targetLabel = String(label).trim().toLowerCase();
+    const matches = all.filter((s) => String(s.label || "").trim().toLowerCase() === targetLabel);
+    if (matches.length === 0) {
+      return { error: `未找到 label="${label}" 对应的 Antigravity 会话。`, available: all };
+    }
+    return { session: pickBest(matches) };
+  }
+
+  const active = all.filter((s) => s.effectiveStatus !== "offline");
+  if (active.length === 1) {
+    return { session: active[0] };
+  }
+  if (active.length === 0) {
+    return {
+      error: "当前没有在线的 Antigravity 收件箱会话。请先在目标 Antigravity 窗口运行 /agy-inbox（或让它开启收件箱监听）。",
+      available: all,
+    };
+  }
+  return {
+    error: `当前有 ${active.length} 个在线 Antigravity 会话，请指定 sessionId、cwd 或 label。`,
+    available: active,
+  };
+}
+
+function findOutboxReply(sessionId, requestId) {
+  const outboxPath = path.join(getQueueDir(sessionId), "outbox.jsonl");
+  const records = readJsonl(outboxPath);
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    if (records[i]?.requestId === requestId) {
+      return records[i];
+    }
+  }
+  return null;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForReply(sessionId, requestId, timeoutSeconds) {
+  const existing = findOutboxReply(sessionId, requestId);
+  if (existing) {
+    return {
+      status: existing.status || "completed",
+      sessionId,
+      requestId,
+      reply: existing.reply ?? "",
+      repliedAt: existing.repliedAt || null,
+    };
+  }
+  if (timeoutSeconds <= 0) {
+    return null;
+  }
+  const deadline = Date.now() + timeoutSeconds * 1000;
+  while (Date.now() < deadline) {
+    await sleep(200);
+    const rec = findOutboxReply(sessionId, requestId);
+    if (rec) {
+      return {
+        status: rec.status || "completed",
+        sessionId,
+        requestId,
+        reply: rec.reply ?? "",
+        repliedAt: rec.repliedAt || null,
+      };
+    }
+  }
+  return null;
+}
+
+function clampTimeout(val, fallback = 120) {
+  if (typeof val !== "number" || Number.isNaN(val)) return fallback;
+  return Math.max(0, Math.min(300, Math.floor(val)));
+}
+
+// ---------------- CLI modes ----------------
+
+function parseCliArgs(argv) {
+  const flags = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (!arg.startsWith("--")) continue;
+    const key = arg.slice(2);
+    if (key === "listen" || key === "reply" || key === "stdin") {
+      flags[key] = true;
+      continue;
+    }
+    const next = argv[i + 1];
+    if (next !== undefined && !next.startsWith("--")) {
+      flags[key] = next;
+      i += 1;
+    } else {
+      flags[key] = "";
+    }
+  }
+  return flags;
+}
+
+function loadCursor(queueDir) {
+  const data = readJsonSafe(path.join(queueDir, "cursor.json"), { processedIds: [] });
+  const ids = Array.isArray(data?.processedIds) ? data.processedIds.map(String) : [];
+  return new Set(ids);
+}
+
+function saveCursor(queueDir, processedSet) {
+  const list = Array.from(processedSet).slice(-500);
+  atomicWriteJson(path.join(queueDir, "cursor.json"), { processedIds: list });
+}
+
+function runListenMode(flags) {
+  const sessionId = String(flags.session || process.env.ANTIGRAVITY_CONVERSATION_ID || "").trim();
+  if (!sessionId) {
+    console.error("缺少 --session 且未设置 ANTIGRAVITY_CONVERSATION_ID。");
+    process.exit(2);
+  }
+  const cwd = String(flags.cwd || "").trim();
+  const label = String(flags.label || "").trim();
+  const queueDir = getQueueDir(sessionId);
+  ensureDir(queueDir);
+  const inboxPath = path.join(queueDir, "inbox.jsonl");
+
+  const now = new Date().toISOString();
+  const sessions = loadSessions();
+  const prev = sessions[sessionId] || {};
+  sessions[sessionId] = {
+    sessionId,
+    label: label || prev.label || "",
+    cwd: cwd || prev.cwd || "",
+    watcherPid: process.pid,
+    status: "listening",
+    registeredAt: prev.registeredAt || now,
+    lastSeenAt: now,
+  };
+  saveSessions(sessions);
+
+  let finished = false;
+  let watcher = null;
+  let timer = null;
+
+  const cleanupHandles = () => {
+    if (watcher) {
+      try {
+        watcher.close();
+      } catch {
+        // ignore
+      }
+      watcher = null;
+    }
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+
+  const markOfflineAndExit = () => {
+    if (finished) return;
+    finished = true;
+    cleanupHandles();
+    try {
+      const latest = loadSessions();
+      if (latest[sessionId] && latest[sessionId].watcherPid === process.pid) {
+        latest[sessionId].status = "offline";
+        latest[sessionId].watcherPid = null;
+        latest[sessionId].lastSeenAt = new Date().toISOString();
+        saveSessions(latest);
+      }
+    } catch {
+      // ignore
+    }
+    process.exit(0);
+  };
+
+  process.on("SIGINT", markOfflineAndExit);
+  process.on("SIGTERM", markOfflineAndExit);
+
+  const tryConsumeNext = () => {
+    if (finished) return false;
+    const processed = loadCursor(queueDir);
+    const records = readJsonl(inboxPath);
+    const nextMsg = records.find((r) => r?.requestId && !processed.has(String(r.requestId)));
+    if (!nextMsg) return false;
+
+    finished = true;
+    cleanupHandles();
+
+    processed.add(String(nextMsg.requestId));
+    saveCursor(queueDir, processed);
+
+    const latest = loadSessions();
+    if (latest[sessionId]) {
+      latest[sessionId].status = "busy";
+      latest[sessionId].watcherPid = null;
+      latest[sessionId].lastSeenAt = new Date().toISOString();
+      saveSessions(latest);
+    }
+
+    const payload = {
+      event: "incoming_message",
+      sessionId,
+      requestId: nextMsg.requestId,
+      from: nextMsg.from || "codex",
+      message: nextMsg.message ?? "",
+      createdAt: nextMsg.createdAt || null,
+      replyHint: `处理完成后请调用 --reply --session "${sessionId}" --request "${nextMsg.requestId}" --file "<utf8-reply-path>" 并重新挂起 --listen`,
+    };
+    process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
+    process.exit(0);
+    return true;
+  };
+
+  if (tryConsumeNext()) return;
+
+  try {
+    watcher = fs.watch(queueDir, () => {
+      tryConsumeNext();
+    });
+  } catch {
+    watcher = null;
+  }
+  timer = setInterval(() => {
+    tryConsumeNext();
+  }, 500);
+}
+
+function readReplyContent(flags) {
+  if (typeof flags.file === "string" && flags.file) {
+    return fs.readFileSync(flags.file, "utf8");
+  }
+  if (typeof flags["message-base64"] === "string" && flags["message-base64"]) {
+    return Buffer.from(flags["message-base64"], "base64").toString("utf8");
+  }
+  if (flags.stdin) {
+    return fs.readFileSync(0, "utf8");
+  }
+  if (typeof flags.message === "string") {
+    return flags.message;
+  }
+  return null;
+}
+
+function runReplyMode(flags) {
+  const sessionId = String(flags.session || process.env.ANTIGRAVITY_CONVERSATION_ID || "").trim();
+  const requestId = String(flags.request || "").trim();
+  if (!sessionId || !requestId) {
+    console.error("缺少 --session 或 --request 参数。");
+    process.exit(2);
+  }
+  const reply = readReplyContent(flags);
+  if (reply === null) {
+    console.error("必须提供 --message、--file、--message-base64 或 --stdin 之一。");
+    process.exit(2);
+  }
+  const now = new Date().toISOString();
+  const outboxPath = path.join(getQueueDir(sessionId), "outbox.jsonl");
+  appendJsonl(outboxPath, {
+    requestId,
+    status: "completed",
+    reply,
+    repliedAt: now,
+  });
+
+  const sessions = loadSessions();
+  if (sessions[sessionId]) {
+    sessions[sessionId].lastSeenAt = now;
+    saveSessions(sessions);
+  }
+
+  process.stdout.write(JSON.stringify({ status: "replied", sessionId, requestId }, null, 2) + "\n");
+  process.exit(0);
+}
+
+// ---------------- MCP Server mode ----------------
+
+const TOOLS = [
+  {
+    name: "agy_list_sessions",
+    description:
+      "List registered Antigravity live-window inbox sessions and their status (listening, busy, or offline).",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agy_ask",
+    description:
+      "Send a message to an active Antigravity live-window inbox session and wait for its reply.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: { type: "string", description: "Target Antigravity conversation ID." },
+        cwd: { type: "string", description: "Target workspace path to match." },
+        label: { type: "string", description: "Target session label to match." },
+        message: { type: "string", description: "Message/task to send to Antigravity." },
+        from: { type: "string", description: "Sender identifier (default: 'codex')." },
+        timeoutSeconds: {
+          type: "number",
+          description: "Seconds to wait for reply (0..300, default 120). 0 returns queued immediately.",
+        },
+      },
+      required: ["message"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agy_wait",
+    description: "Wait or poll for the reply to a previously queued agy_ask requestId.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: { type: "string", description: "Target Antigravity conversation ID." },
+        requestId: { type: "string", description: "Request ID returned by agy_ask." },
+        timeoutSeconds: {
+          type: "number",
+          description: "Seconds to wait (0..300, default 120). 0 checks once immediately.",
+        },
+      },
+      required: ["sessionId", "requestId"],
+      additionalProperties: false,
+    },
+  },
+];
+
+async function handleToolCall(name, args = {}) {
+  if (name === "agy_list_sessions") {
+    const sessions = listSessionsWithStatus();
+    return { content: [{ type: "text", text: JSON.stringify({ sessions }, null, 2) }] };
+  }
+
+  if (name === "agy_ask") {
+    const message = typeof args.message === "string" ? args.message : "";
+    if (!message.trim()) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: JSON.stringify({ error: "message 不能为空" }) }],
+      };
+    }
+    const resolved = resolveSession({
+      sessionId: args.sessionId,
+      cwd: args.cwd,
+      label: args.label,
+    });
+    if (resolved.error) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ error: resolved.error, available: resolved.available || [] }, null, 2),
+          },
+        ],
+      };
+    }
+    const target = resolved.session;
+    if (target.effectiveStatus === "offline") {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                error: `目标 Antigravity 会话 (${target.sessionId}) 当前处于 offline 状态。请在对应 Antigravity 窗口执行 /agy-inbox（或开启收件箱监听）后再试。`,
+                session: target,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    }
+
+    const requestId = `req_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+    const from = typeof args.from === "string" && args.from.trim() ? args.from.trim() : "codex";
+    const timeoutSeconds = clampTimeout(args.timeoutSeconds, 120);
+
+    appendJsonl(path.join(getQueueDir(target.sessionId), "inbox.jsonl"), {
+      requestId,
+      from,
+      message,
+      createdAt: new Date().toISOString(),
+    });
+
+    if (timeoutSeconds === 0) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ status: "queued", sessionId: target.sessionId, requestId }, null, 2),
+          },
+        ],
+      };
+    }
+
+    const result = await waitForReply(target.sessionId, requestId, timeoutSeconds);
+    if (result) {
+      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+    }
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            {
+              status: "timeout",
+              sessionId: target.sessionId,
+              requestId,
+              hint: "Call agy_wait with this sessionId and requestId; do not resend.",
+            },
+            null,
+            2
+          ),
+        },
+      ],
+    };
+  }
+
+  if (name === "agy_wait") {
+    const sessionId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
+    const requestId = typeof args.requestId === "string" ? args.requestId.trim() : "";
+    if (!sessionId || !requestId) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: JSON.stringify({ error: "sessionId 和 requestId 均不能为空" }) }],
+      };
+    }
+    const timeoutSeconds = clampTimeout(args.timeoutSeconds, 120);
+    const result = await waitForReply(sessionId, requestId, timeoutSeconds);
+    if (result) {
+      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+    }
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            {
+              status: "pending",
+              sessionId,
+              requestId,
+              hint: "Reply not ready yet; call agy_wait again.",
+            },
+            null,
+            2
+          ),
+        },
+      ],
+    };
+  }
+
+  return {
+    isError: true,
+    content: [{ type: "text", text: JSON.stringify({ error: `Unknown tool: ${name}` }) }],
+  };
+}
+
+function startMcpServer() {
+  let framingMode = null; // "lsp" | "ndjson"
+  let inBuf = Buffer.alloc(0);
+
+  const sendMessage = (msg) => {
+    const json = JSON.stringify(msg);
+    if (framingMode === "lsp") {
+      const body = Buffer.from(json, "utf8");
+      const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, "ascii");
+      process.stdout.write(Buffer.concat([header, body]));
+    } else {
+      process.stdout.write(json + "\n");
+    }
+  };
+
+  const handleRequest = async (req) => {
+    if (!req || typeof req !== "object") return;
+    const { id, method, params } = req;
+    const hasId = id !== undefined && id !== null;
+
+    if (method === "notifications/initialized" || method === "initialized") {
+      return;
+    }
+
+    try {
+      if (method === "initialize") {
+        const requested = typeof params?.protocolVersion === "string" ? params.protocolVersion.trim() : "";
+        const protocolVersion = requested || DEFAULT_PROTOCOL_VERSION;
+        if (hasId) {
+          sendMessage({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              protocolVersion,
+              capabilities: { tools: { listChanged: false } },
+              serverInfo: { name: "agy-bridge", version: "1.0.0" },
+            },
+          });
+        }
+        return;
+      }
+
+      if (method === "ping") {
+        if (hasId) sendMessage({ jsonrpc: "2.0", id, result: {} });
+        return;
+      }
+
+      if (method === "tools/list") {
+        if (hasId) sendMessage({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+        return;
+      }
+
+      if (method === "tools/call") {
+        const result = await handleToolCall(params?.name, params?.arguments || {});
+        if (hasId) sendMessage({ jsonrpc: "2.0", id, result });
+        return;
+      }
+
+      if (hasId) {
+        sendMessage({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32601, message: `Method not found: ${method}` },
+        });
+      }
+    } catch (err) {
+      if (hasId) {
+        sendMessage({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32603, message: err?.message || String(err) },
+        });
+      }
+    }
+  };
+
+  const drainBuffer = () => {
+    while (inBuf.length > 0) {
+      if (framingMode === null) {
+        const preview = inBuf.slice(0, Math.min(inBuf.length, 64)).toString("ascii");
+        if (/^Content-Length:/i.test(preview)) {
+          framingMode = "lsp";
+        } else if (preview.trimStart().startsWith("{")) {
+          framingMode = "ndjson";
+        } else if (inBuf.includes(10)) {
+          framingMode = "ndjson";
+        } else {
+          return;
+        }
+      }
+
+      if (framingMode === "lsp") {
+        const sepIdx = inBuf.indexOf("\r\n\r\n");
+        const lfIdx = inBuf.indexOf("\n\n");
+        let headerEnd = -1;
+        let sepLen = 0;
+        if (sepIdx !== -1 && (lfIdx === -1 || sepIdx < lfIdx)) {
+          headerEnd = sepIdx;
+          sepLen = 4;
+        } else if (lfIdx !== -1) {
+          headerEnd = lfIdx;
+          sepLen = 2;
+        }
+        if (headerEnd === -1) return;
+
+        const headerStr = inBuf.slice(0, headerEnd).toString("ascii");
+        const match = /Content-Length:\s*(\d+)/i.exec(headerStr);
+        if (!match) {
+          inBuf = inBuf.slice(headerEnd + sepLen);
+          continue;
+        }
+        const length = Number.parseInt(match[1], 10);
+        const totalNeed = headerEnd + sepLen + length;
+        if (inBuf.length < totalNeed) return;
+
+        const bodyStr = inBuf.slice(headerEnd + sepLen, totalNeed).toString("utf8");
+        inBuf = inBuf.slice(totalNeed);
+        try {
+          handleRequest(JSON.parse(bodyStr));
+        } catch {
+          // ignore malformed JSON
+        }
+      } else {
+        const nlIdx = inBuf.indexOf(10);
+        if (nlIdx === -1) return;
+        const line = inBuf.slice(0, nlIdx).toString("utf8").trim();
+        inBuf = inBuf.slice(nlIdx + 1);
+        if (!line) continue;
+        try {
+          handleRequest(JSON.parse(line));
+        } catch {
+          // ignore malformed JSON
+        }
+      }
+    }
+  };
+
+  process.stdin.on("data", (chunk) => {
+    inBuf = inBuf.length > 0 ? Buffer.concat([inBuf, chunk]) : chunk;
+    drainBuffer();
+  });
+
+  process.stdin.on("end", () => {
+    process.exit(0);
+  });
+}
+
+const flags = parseCliArgs(process.argv.slice(2));
+if (flags.listen) {
+  runListenMode(flags);
+} else if (flags.reply) {
+  runReplyMode(flags);
+} else {
+  startMcpServer();
+}
