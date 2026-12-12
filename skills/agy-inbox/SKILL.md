@@ -35,6 +35,10 @@ When the background listener exits and wakes you up with JSON containing `"event
    ```
    Remove the temporary reply file afterwards (`Remove-Item "<temp-reply-path>" -ErrorAction SilentlyContinue`).
 4. Immediately re-arm `--listen` in the background (`WaitMsBeforeAsync: 500`, **no `NotificationTimeoutSeconds`**) and end your turn.
+5. **Show full details in chat**: In your visible final message in this Antigravity window, always include:
+   - The sender (`from`) and the **full incoming `message`**
+   - The **full reply** you sent back via `--reply` (do not abbreviate it to just "replied")
+   - A one-line confirmation that `--listen` is re-armed.
 
 ## 3. Stop / Pause Listening
 
