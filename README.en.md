@@ -6,6 +6,7 @@ Zero-dependency local MCP plugin for **Google Antigravity** to collaborate direc
 
 ## Features
 
+- **Optional DingTalk Stream Gateway (`v1.4.0`)**: Built-in `dingtalk/` gateway (WebSocket long-connection, no public IP required) so you can message both Codex Desktop (`/codex`) and Antigravity live windows (`/agy`) from DingTalk on mobile/desktop.
 - **Bidirectional Mode: Codex → Antigravity Live-Window Inbox (`v1.3.0`)**: Adds `agy-mcp-server.mjs` and the `/agy-inbox` skill so Codex Desktop can call `agy_ask` to message an open Antigravity live window with **zero idle LLM token consumption**, targeting by `sessionId` / `cwd` / `label` locally or over Tailscale SSH.
 - **Remote SSH Passthrough (`v1.2.1`)**: Run Antigravity (Machine A) and Codex Desktop (Machine B) on separate Windows machines over Tailscale/LAN. With `--ssh-target <user>@<tailscale-ip>` (or `CODEX_BRIDGE_SSH_TARGET`) and `dist/run.cmd` (auto-detecting bundled `dist/node.exe`, `%ProgramFiles%\nodejs\node.exe`, or `node`), `wait_command` (including `--wait` timeout follow-ups) automatically preserves `ssh -o BatchMode=yes` and `--ssh-target` for non-blocking remote background waits.
 - **Non-Blocking Chat While Waiting (`v1.1.0`)**:
@@ -105,3 +106,11 @@ Allows **Codex Desktop** to send messages directly to an open **Google Antigravi
 5. **Optional env & tests**:
    - `AGY_BRIDGE_DIR`: Override the inbox state/queue directory (default `%USERPROFILE%\.gemini\agy-bridge`).
    - Run tests: `node --test test/test_agy_bridge.mjs`.
+
+## Optional: DingTalk Stream Gateway (`v1.4.0`)
+
+Connects mobile/desktop DingTalk to both Codex Desktop and Antigravity live windows over DingTalk **Stream mode** (no public IP required; core MCP servers remain zero-dependency):
+
+1. Copy `dingtalk/.env.example` to `dingtalk/.env` and fill in `DINGTALK_CLIENT_ID` and `DINGTALK_CLIENT_SECRET`.
+2. Double-click `dingtalk\start.cmd` (runs `npm install` automatically on first launch).
+3. DingTalk commands: `/list`, `/codex <prompt>`, `/agy <prompt>`, `/help`.

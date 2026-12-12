@@ -1,0 +1,231 @@
+import { spawn } from "node:child_process";
+
+/**
+ * Parse incoming DingTalk message text into a structured routing command.
+ */
+export function parseCommand(rawText, defaults = {}) {
+  const defaultTarget = defaults.defaultTarget === "agy" ? "agy" : "codex";
+  const text = String(rawText ?? "").trim();
+  if (!text) {
+    return { kind: "help" };
+  }
+
+  const lower = text.toLowerCase();
+  if (lower === "/help" || lower === "help" || lower === "帮助") {
+    return { kind: "help" };
+  }
+  if (lower === "/list" || lower === "/status" || lower === "list") {
+    return { kind: "list" };
+  }
+
+  const agyMatch = /^\/agy(?:\s+([\s\S]*))?$/i.exec(text);
+  if (agyMatch) {
+    return parseTargetBody("agy", agyMatch[1] || "");
+  }
+
+  const codexMatch = /^\/codex(?:\s+([\s\S]*))?$/i.exec(text);
+  if (codexMatch) {
+    return parseTargetBody("codex", codexMatch[1] || "");
+  }
+
+  return {
+    kind: "ask",
+    target: defaultTarget,
+    selector: "",
+    message: text,
+  };
+}
+
+function parseTargetBody(target, body) {
+  const trimmed = body.trim();
+  if (!trimmed) {
+    return { kind: "ask", target, selector: "", message: "" };
+  }
+  if (trimmed.startsWith("@")) {
+    const spaceIdx = trimmed.search(/\s/);
+    if (spaceIdx === -1) {
+      return { kind: "ask", target, selector: trimmed.slice(1), message: "" };
+    }
+    const selector = trimmed.slice(1, spaceIdx).trim();
+    const message = trimmed.slice(spaceIdx + 1).trim();
+    return { kind: "ask", target, selector, message };
+  }
+  return { kind: "ask", target, selector: "", message: trimmed };
+}
+
+/**
+ * Spawn an MCP stdio server (NDJSON) for one or more tool calls, then close cleanly.
+ */
+export async function withMcpClient(scriptPath, fn, options = {}) {
+  const proc = spawn(process.execPath, [scriptPath], {
+    env: { ...process.env, ...(options.env || {}) },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  let nextId = 1;
+  const pending = new Map();
+  let buf = "";
+  let stderr = "";
+
+  proc.stderr.on("data", (chunk) => {
+    stderr += chunk.toString("utf8");
+  });
+
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    while (true) {
+      const idx = buf.indexOf("\n");
+      if (idx === -1) break;
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        const entry = pending.get(msg.id);
+        clearTimeout(entry.timer);
+        pending.delete(msg.id);
+        if (msg.error) {
+          entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        } else {
+          entry.resolve(msg.result);
+        }
+      }
+    }
+  });
+
+  proc.on("exit", (code) => {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(`MCP exited (${code}): ${stderr.trim()}`));
+    }
+    pending.clear();
+  });
+
+  const request = (method, params = {}, timeoutMs = 150000) => {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`MCP request ${method} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      pending.set(id, { resolve, reject, timer });
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  };
+
+  const notify = (method, params = {}) => {
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
+  };
+
+  try {
+    await request("initialize", {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "dingtalk-bridge", version: "1.0.0" },
+    }, 15000);
+    notify("notifications/initialized", {});
+    return await fn(async (toolName, args = {}, timeoutMs = 150000) => {
+      const res = await request("tools/call", { name: toolName, arguments: args }, timeoutMs);
+      const rawText = res?.content?.[0]?.text ?? "";
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = { raw: rawText };
+      }
+      if (res?.isError) {
+        throw new Error(parsed?.error || rawText || `Tool ${toolName} failed`);
+      }
+      return parsed;
+    });
+  } finally {
+    try {
+      proc.stdin.end();
+    } catch {
+      // ignore
+    }
+    if (proc.exitCode === null) {
+      proc.kill();
+    }
+  }
+}
+
+export async function callMcpTool(scriptPath, toolName, args = {}, timeoutMs = 150000, options = {}) {
+  return withMcpClient(scriptPath, (call) => call(toolName, args, timeoutMs), options);
+}
+
+/**
+ * Call codex_ask and automatically follow up with codex_wait (up to 2 rounds) if queued.
+ */
+export async function askCodex(codexScriptPath, { targetSelector, message }, options = {}) {
+  const args = { message };
+  if (targetSelector) {
+    if (/^[0-9a-f-]{32,36}$/i.test(targetSelector)) {
+      args.threadId = targetSelector;
+    } else {
+      args.cwd = targetSelector;
+    }
+  }
+
+  return withMcpClient(
+    codexScriptPath,
+    async (call) => {
+      let res = await call("codex_ask", args, 160000);
+      for (let round = 0; round < 2 && (res?.status === "queued" || res?.status === "timeout"); round += 1) {
+        if (!res.request_id || !res.thread_id) break;
+        res = await call(
+          "codex_wait",
+          {
+            threadId: res.thread_id,
+            requestId: res.request_id,
+            timeoutSeconds: 120,
+          },
+          135000
+        );
+      }
+      return res;
+    },
+    options
+  );
+}
+
+/**
+ * Call agy_ask and automatically follow up with agy_wait if timed out.
+ */
+export async function askAntigravity(agyScriptPath, { targetSelector, message }, options = {}) {
+  const args = { message, from: "dingtalk", timeoutSeconds: 120 };
+  if (targetSelector) {
+    if (/^[0-9a-f-]{32,36}$/i.test(targetSelector)) {
+      args.sessionId = targetSelector;
+    } else if (/[\\/]/.test(targetSelector)) {
+      args.cwd = targetSelector;
+    } else {
+      args.label = targetSelector;
+    }
+  }
+
+  return withMcpClient(
+    agyScriptPath,
+    async (call) => {
+      let res = await call("agy_ask", args, 135000);
+      if (res?.status === "timeout" && res.sessionId && res.requestId) {
+        res = await call(
+          "agy_wait",
+          {
+            sessionId: res.sessionId,
+            requestId: res.requestId,
+            timeoutSeconds: 120,
+          },
+          135000
+        );
+      }
+      return res;
+    },
+    options
+  );
+}

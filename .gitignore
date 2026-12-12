@@ -8,3 +8,7 @@ dist/node.exe
 Thumbs.db
 *.log
 *.tmp
+
+# Optional DingTalk Stream gateway local secrets & dependencies
+dingtalk/.env
+dingtalk/node_modules/

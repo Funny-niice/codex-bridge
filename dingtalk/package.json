@@ -1,0 +1,14 @@
+{
+  "name": "dingtalk-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight DingTalk Stream gateway bridging Codex Desktop and Antigravity live-window inbox.",
+  "scripts": {
+    "start": "node src/index.mjs",
+    "test": "node --test test/test_router.mjs"
+  },
+  "dependencies": {
+    "dingtalk-stream": "^2.1.6-beta.1"
+  }
+}
