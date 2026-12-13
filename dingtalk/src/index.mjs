@@ -8,6 +8,7 @@ import {
   askCodex,
   loadDotEnv,
   buildIndexedList,
+  compactName,
   callMcpTool,
   extensionFromContentType,
   extractImageDownloadCodes,
@@ -72,13 +73,14 @@ function saveChatRoutes(routes) {
   fs.renameSync(tmp, STATE_FILE);
 }
 
-function saveChatRoute(chatKey, target, selector) {
+function saveChatRoute(chatKey, target, selector, display = "") {
   const routes = loadChatRoutes();
   const prev = routes[chatKey] || {};
   routes[chatKey] = {
     ...prev,
     target,
     selector: selector || "",
+    display,
     updatedAt: new Date().toISOString(),
   };
   saveChatRoutes(routes);
@@ -104,7 +106,7 @@ function getActiveRoute(chatKey) {
   const routes = loadChatRoutes();
   const saved = routes[chatKey];
   if (saved && (saved.target === "agy" || saved.target === "codex")) {
-    return { target: saved.target, selector: saved.selector || "" };
+    return { target: saved.target, selector: saved.selector || "", display: saved.display || "" };
   }
   return {
     target: DEFAULT_TARGET === "agy" ? "agy" : "codex",
@@ -115,7 +117,8 @@ function getActiveRoute(chatKey) {
 const HELP_TEXT = [
   "### 钉钉 AI 桥接指令",
   "- `/list` 或 `/status`：查看编号会话列表与当前锁定目标",
-  "- `/use <编号> [问题]`：按 `/list` 编号快速切换（如 `/use 1` 或 `/use 2 你好`）",
+  "- `/list full`：查看离线会话、完整路径与 ID",
+  "- `/use a1` 切换到 Antigravity，`/use c1` 切换到 Codex，可附带问题",
   "- `/codex [#项目或ID]`：切换到 Codex（可带问题，切换后直接发消息即可持续对话）",
   "- `/agy [#标签或ID]`：切换到 Antigravity 活窗口（可带问题，需先开启 `/agy-inbox`）",
   "- 直接发消息（无前缀）：继续与当前锁定的 Agent 和会话对话",
@@ -268,12 +271,16 @@ async function replyMessage(ctx, title, markdownText, note = "") {
   await sendRobotMessage(ctx, "sampleMarkdown", { title, text });
 }
 
-async function formatListSummary(activeRoute) {
+function routeDisplay(route, items, full = false) {
+  const saved = route.display || items.find(x =>
+    x.target === route.target && x.selector === route.selector)?.display;
+  if (saved) return compactName(saved);
+  const selector = route.selector || "";
+  return full ? selector : compactName(path.win32.basename(selector));
+}
+
+async function formatListSummary(activeRoute, { full = false } = {}) {
   const targetName = activeRoute?.target === "agy" ? "Antigravity (/agy)" : "Codex Desktop (/codex)";
-  const lines = [
-    "### 当前可用会话",
-    `- **当前锁定目标**: \`${targetName}\` (\`${activeRoute?.selector || "默认/自动"}\`)`,
-  ];
 
   let agyRes = null;
   let agyErr = "";
@@ -291,7 +298,12 @@ async function formatListSummary(activeRoute) {
     codexErr = err.message;
   }
 
-  const { items, agyLines, codexBoundLines, codexRecentLines } = buildIndexedList(agyRes, codexRes);
+  const { items, agyLines, codexBoundLines, codexRecentLines } = buildIndexedList(agyRes, codexRes, { full });
+  const display = routeDisplay(activeRoute, items, full) || "默认/自动";
+  const lines = [
+    "### 当前可用会话",
+    `- **当前锁定目标**: \`${targetName}\` (\`${display}\`)`,
+  ];
 
   lines.push("", "**Antigravity (`/agy`)**:");
   if (agyErr) {
@@ -317,7 +329,7 @@ async function formatListSummary(activeRoute) {
   }
 
   if (items.length > 0) {
-    lines.push("", "发送 `/use <编号>` 快速切换（如 `/use 1` 或 `/use 1 你好`）。");
+    lines.push("", "发送 `/use a1` 或 `/use c1` 切换（`/list full` 查看完整路径与 ID）");
   }
 
   return { summary: lines.join("\n"), items };
@@ -397,7 +409,7 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     }
 
     if (cmd.kind === "list") {
-      const { summary, items } = await formatListSummary(activeRoute);
+      const { summary, items } = await formatListSummary(activeRoute, { full: cmd.full });
       saveLastList(chatKey, items);
       await replyMessage(ctx, "会话列表", summary);
       return;
@@ -405,7 +417,7 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
 
     if (cmd.kind === "use") {
       const list = getLastList(chatKey);
-      const item = list.find((x) => x.index === cmd.index);
+      const item = list.find((x) => String(x.index).toLowerCase() === String(cmd.index).toLowerCase());
       if (!item) {
         await replyMessage(
           ctx,
@@ -414,34 +426,37 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
         );
         return;
       }
-      saveChatRoute(chatKey, item.target, item.selector);
+      saveChatRoute(chatKey, item.target, item.selector, item.display);
       const name = item.target === "agy" ? "Antigravity" : "Codex Desktop";
       if (!cmd.message && downloadCodes.length) cmd.message = "请查看并分析这些图片";
       if (!cmd.message) {
         await replyMessage(
           ctx,
           "已切换会话",
-          `✅ 已切换到 **[${item.index}] ${name}** (\`${item.display}\`)，后续直接发消息即可持续对话。`
+          `✅ 已切换到 **[${item.index}] ${name}** · \`${item.display}\``
         );
         return;
       }
       cmd.target = item.target;
       cmd.selector = item.selector;
+      cmd.display = item.display;
+    } else if (cmd.target === activeRoute.target && cmd.selector === activeRoute.selector) {
+      cmd.display = activeRoute.display;
     }
 
     if (cmd.kind === "switch") {
-      saveChatRoute(chatKey, cmd.target, cmd.selector);
+      saveChatRoute(chatKey, cmd.target, cmd.selector, cmd.display);
       const name = cmd.target === "agy" ? "Antigravity" : "Codex Desktop";
       await replyMessage(
         ctx,
         "已切换会话",
-        `✅ 已锁定当前对话目标为 **${name}** (\`${cmd.selector || "默认/自动"}\`)，后续直接发消息即可持续对话。`
+        `✅ 已切换到 **${name}**${cmd.selector ? ` · \`${cmd.selector}\`` : ""}`
       );
       return;
     }
 
     if (cmd.updateRoute) {
-      saveChatRoute(chatKey, cmd.target, cmd.selector);
+      saveChatRoute(chatKey, cmd.target, cmd.selector, cmd.display);
     }
 
     const imagePaths = [];
@@ -450,55 +465,32 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
     }
     const message = appendImagePathsToMessage(cmd.message, imagePaths) +
       "\n钉钉回传仅限用户要求的本机附件，图片用 ![说明](<绝对路径>)，文件用 [[file:绝对路径]]。";
-    if (cmd.target === "agy") {
-      const targetSelector = cmd.selector || DEFAULT_AGY_TARGET;
-      await replyMessage(
-        ctx,
-        "处理中",
-        `⏳ 已转发给 **Antigravity**${targetSelector ? ` (\`${targetSelector}\`)` : ""}，等待回复...`
-      );
-      const result = await askAntigravity(AGY_BRIDGE_MCP, {
-        targetSelector,
-        message,
-        maxWaitSeconds: MAX_WAIT_SECONDS,
-      });
-      if (result?.sessionId && !cmd.selector) {
-        saveChatRoute(chatKey, "agy", result.sessionId);
-      }
-      if (result?.status === "completed") {
-        await replyWithAttachments(ctx, "Antigravity 回复", result.reply || "（空回复）");
-      } else {
-        await replyMessage(
-          ctx,
-          "Antigravity 状态",
-          `状态：\`${result?.status || "unknown"}\`\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\``
-        );
-      }
-      return;
-    }
-
-    const targetSelector = cmd.selector || DEFAULT_CODEX_THREAD;
-    await replyMessage(
-      ctx,
-      "处理中",
-      `⏳ 已转发给 **Codex Desktop**${targetSelector ? ` (\`${targetSelector}\`)` : ""}，等待回复...`
-    );
-    const result = await askCodex(CODEX_BRIDGE_MCP, {
+    const agy = cmd.target === "agy";
+    const name = agy ? "Antigravity" : "Codex Desktop";
+    const targetSelector = cmd.selector || (agy ? DEFAULT_AGY_TARGET : DEFAULT_CODEX_THREAD);
+    const display = routeDisplay({ ...cmd, selector: targetSelector }, getLastList(chatKey));
+    const displayTarget = display ? `${name} · ${display}` : name;
+    await replyMessage(ctx, "处理中", `⏳ 已转发给 **${displayTarget}**，等待回复...`);
+    const ask = agy ? askAntigravity : askCodex;
+    const result = await ask(agy ? AGY_BRIDGE_MCP : CODEX_BRIDGE_MCP, {
       targetSelector,
       message,
       maxWaitSeconds: MAX_WAIT_SECONDS,
     });
-    if (result?.thread_id && !cmd.selector) {
-      saveChatRoute(chatKey, "codex", result.thread_id);
+    const resolved = agy ? result?.sessionId : result?.thread_id;
+    if (resolved && !cmd.selector) {
+      saveChatRoute(chatKey, cmd.target, resolved, display);
     }
+    const title = agy ? "Antigravity" : "Codex";
     if (result?.status === "completed") {
-      await replyWithAttachments(ctx, "Codex 回复", result.reply || "（空回复）");
+      await replyWithAttachments(ctx, title + " 回复", result.reply || "（空回复）");
     } else {
-      await replyMessage(
-        ctx,
-        "Codex 状态",
-        `状态：\`${result?.status || "unknown"}\`\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\``
-      );
+      const status = result?.status || "unknown";
+      const pending = ["pending", "queued", "timeout", "in_flight"].includes(status);
+      const hint = pending
+        ? `⏳ 仍在处理中（状态：\`${status}\`），请稍后再问。`
+        : `未能完成请求（状态：\`${status}\`），请检查目标会话。`;
+      await replyMessage(ctx, title + " 状态", hint);
     }
   } catch (err) {
     console.error("[dingtalk-bridge] 处理消息失败:", err);

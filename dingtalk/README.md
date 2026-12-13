@@ -29,7 +29,9 @@ npm start
 
 ## 3. 钉钉指令
 
-- `/list`（或 `/status`）：查看在线的 Antigravity 会话与已绑定的 Codex 线程
+- `/list`（或 `/status`）显示当前目标、在线 Antigravity 会话和 Codex 已绑定及近期会话，默认隐藏完整路径和 ID。
+- `/list full` 或 `list full` 同时显示离线会话、完整路径和 ID。群聊中所有成员都能看到这些信息。
+- `/use a1` 切换到 Antigravity，`/use c1` 切换到 Codex。编号不区分大小写，可省略斜杠并附带问题，如 `use C1 你好`。编号以当前聊天最近一次列表为准。
 - `/codex <问题>`：发给默认 Codex 会话（不加前缀默认也走 `DEFAULT_TARGET`）
 - `/codex @<threadId或项目路径> <问题>`：发给指定 Codex 会话
 - `/agy <问题>`：发给当前在线的 Antigravity 活窗口（需先在该窗口开启 `/agy-inbox`）

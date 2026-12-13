@@ -22,8 +22,12 @@ const CODEX_MCP = fileURLToPath(new URL("../../dist/mcp-server.mjs", import.meta
 
 test("parseCommand routes /help, /list, /agy, /codex and default target", () => {
   assert.deepEqual(parseCommand("/help"), { kind: "help" });
-  assert.deepEqual(parseCommand("/list"), { kind: "list" });
-  assert.deepEqual(parseCommand("/status"), { kind: "list" });
+  assert.deepEqual(parseCommand("/list"), { kind: "list", full: false });
+  assert.deepEqual(parseCommand("/list full"), { kind: "list", full: true });
+  assert.deepEqual(parseCommand("list full"), { kind: "list", full: true });
+  assert.deepEqual(parseCommand("/use A1"), { kind: "use", index: "a1", message: "" });
+  assert.deepEqual(parseCommand("use C1 你好"), { kind: "use", index: "c1", message: "你好" });
+  assert.deepEqual(parseCommand("/status"), { kind: "list", full: false });
 
   assert.deepEqual(parseCommand("/agy @main-test 检查一下日志"), {
     kind: "ask",
@@ -150,12 +154,12 @@ test("extractMessageText and #target selector support richText and audio message
     updateRoute: true,
   });
 
-  assert.deepEqual(parseCommand("/use 2"), { kind: "use", index: 2, message: "" });
-  assert.deepEqual(parseCommand("use 1 hello"), { kind: "use", index: 1, message: "hello" });
-  assert.deepEqual(parseCommand("／use 3"), { kind: "use", index: 3, message: "" });
-  assert.deepEqual(parseCommand("／list"), { kind: "list" });
+  assert.deepEqual(parseCommand("/use 2"), { kind: "use", index: "2", message: "" });
+  assert.deepEqual(parseCommand("use 1 hello"), { kind: "use", index: "1", message: "hello" });
+  assert.deepEqual(parseCommand("／use 3"), { kind: "use", index: "3", message: "" });
+  assert.deepEqual(parseCommand("／list"), { kind: "list", full: false });
   assert.equal(parseCommand("user 1 hello", { target: "codex" }).kind, "ask");
-  assert.deepEqual(parseCommand("/use 3 帮我看看"), { kind: "use", index: 3, message: "帮我看看" });
+  assert.deepEqual(parseCommand("/use 3 帮我看看"), { kind: "use", index: "3", message: "帮我看看" });
 });
 
 test("buildIndexedList numbers sessions and deduplicates Codex bindings from recent", () => {
@@ -171,9 +175,34 @@ test("buildIndexedList numbers sessions and deduplicates Codex bindings from rec
   };
   const { items } = buildIndexedList(agy, codex);
   assert.equal(items.length, 3);
-  assert.deepEqual(items[0], { index: 1, target: "agy", selector: "agy-1", display: "rxjh-guaji" });
-  assert.deepEqual(items[1], { index: 2, target: "codex", selector: "t-fanli", display: "fanli (fanli)" });
-  assert.deepEqual(items[2], { index: 3, target: "codex", selector: "t-other", display: "新任务" });
+  assert.deepEqual(items[0], { index: "a1", target: "agy", selector: "agy-1", display: "rxjh-guaji" });
+  assert.deepEqual(items[1], { index: "c1", target: "codex", selector: "t-fanli", display: "fanli" });
+  assert.deepEqual(items[2], { index: "c2", target: "codex", selector: "t-other", display: "新任务" });
+});
+
+test("compact and full lists separate agent numbers and retain routing IDs", () => {
+  const id = "01234567-89ab-cdef-0123-456789abcdef";
+  const agy = { sessions: [
+    { sessionId: "old", label: "旧窗口", effectiveStatus: "offline" },
+    { sessionId: "live", cwd: "D:\\work\\demo", effectiveStatus: "busy" },
+  ] };
+  const codex = {
+    bindings: { "D:\\work\\demo": { threadId: id, label: "demo" } },
+    discoveredSessions: [{ threadId: "recent", cwd: "D:\\work\\other", threadName: "新任务" }],
+  };
+  const compact = buildIndexedList(agy, codex);
+  assert.deepEqual(compact.agyLines, ["- **[a1]** `demo` (`busy`)"]);
+  assert.deepEqual(compact.codexBoundLines, ["- **[c1]** `demo`"]);
+  assert.deepEqual(compact.codexRecentLines, ["- **[c2]** `新任务`"]);
+  assert.equal(compact.items[1].selector, id);
+  const full = buildIndexedList(agy, codex, { full: true });
+  assert.deepEqual(full.items.map(x => x.index), ["a1", "a2", "c1", "c2"]);
+  assert.match(full.agyLines[0], /offline/);
+  assert.ok(full.agyLines[1].includes("D:\\work\\demo"));
+  assert.ok(full.codexBoundLines[0].includes(id));
+  assert.ok(full.codexBoundLines[0].includes("D:\\work\\demo"));
+  assert.ok(full.codexRecentLines[0].includes("D:\\work\\other"));
+  assert.ok(full.codexRecentLines[0].includes("recent"));
 });
 
 test("isWebhookExpired detects expired or nearly-expired webhooks", () => {

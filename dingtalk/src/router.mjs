@@ -95,16 +95,17 @@ export function parseCommand(rawText, activeRoute = {}) {
   if (lower === "/help" || lower === "help" || lower === "帮助") {
     return { kind: "help" };
   }
+  if (/^\/?list\s+full$/i.test(text)) return { kind: "list", full: true };
   if (lower === "/list" || lower === "/status" || lower === "list" || lower === "status") {
-    return { kind: "list" };
+    return { kind: "list", full: false };
   }
 
-  // `use N` is also accepted without the slash, which some DingTalk clients drop.
-  const useMatch = /^\/?use\s+(\d+)(?:\s+([\s\S]*))?$/i.exec(text);
+  // `use a1` is also accepted without the slash, which some DingTalk clients drop.
+  const useMatch = /^\/?use\s+([a-z]?\d+)(?:\s+([\s\S]*))?$/i.exec(text);
   if (useMatch) {
     return {
       kind: "use",
-      index: Number.parseInt(useMatch[1], 10),
+      index: useMatch[1].toLowerCase(),
       message: (useMatch[2] || "").trim(),
     };
   }
@@ -128,48 +129,54 @@ export function parseCommand(rawText, activeRoute = {}) {
   };
 }
 
+export function compactName(value) {
+  return value.replace(/([\da-f]{8})-(?:[\da-f]{4}-){3}[\da-f]{12}/gi, "$1…");
+}
+
 /**
- * Build a numbered, deduplicated session list from agy_list_sessions and codex_list_threads.
+ * Build the list and its routing table together so displayed numbers always match /use.
  */
-export function buildIndexedList(agyResult, codexResult) {
+export function buildIndexedList(agyResult, codexResult, { full = false } = {}) {
   const items = [];
   const agyLines = [];
   const codexBoundLines = [];
   const codexRecentLines = [];
-  let nextIdx = 1;
+  let nextCodex = 1;
 
-  const agySessions = Array.isArray(agyResult?.sessions) ? agyResult.sessions : [];
-  for (const s of agySessions.slice(0, 8)) {
-    const idx = nextIdx++;
-    const display = s.label || s.sessionId;
-    items.push({ index: idx, target: "agy", selector: s.sessionId, display });
-    agyLines.push(
-      `- **[${idx}]** \`${s.effectiveStatus}\` | \`${s.label || "-"}\` | \`${s.cwd || "-"}\``
-    );
+  const sessions = Array.isArray(agyResult?.sessions) ? agyResult.sessions : [];
+  for (const s of sessions) {
+    if (!full && s.effectiveStatus === "offline") continue;
+    if (agyLines.length >= 8) break;
+    const index = `a${agyLines.length + 1}`;
+    const display = s.label || path.win32.basename(s.cwd || "") || compactName(s.sessionId);
+    items.push({ index, target: "agy", selector: s.sessionId, display });
+    const details = full ? ` | \`${s.cwd || "-"}\` | \`${s.sessionId}\`` : "";
+    agyLines.push(`- **[${index}]** \`${display}\` (\`${s.effectiveStatus}\`)${details}`);
   }
 
   const seenThreads = new Set();
-  const bindingEntries = Object.entries(codexResult?.bindings || {});
-  for (const [cwd, info] of bindingEntries.slice(0, 8)) {
-    const threadId = info?.threadId || "";
-    if (!threadId) continue;
+  function addCodex(lines, threadId, cwd, display) {
+    const index = `c${nextCodex++}`;
     seenThreads.add(threadId);
-    const idx = nextIdx++;
+    items.push({ index, target: "codex", selector: threadId, display });
+    const details = full ? ` | \`${cwd || "-"}\` -> \`${threadId}\`` : "";
+    lines.push(`- **[${index}]** \`${display}\`${details}`);
+  }
+
+  for (const [cwd, info] of Object.entries(codexResult?.bindings || {}).slice(0, 8)) {
+    if (!info?.threadId) continue;
     const shortName = path.win32.basename(cwd) || cwd;
-    const display = info?.label ? `${shortName} (${info.label})` : shortName;
-    items.push({ index: idx, target: "codex", selector: threadId, display });
-    codexBoundLines.push(`- **[${idx}]** \`${shortName}\` (${info?.label || "-"}) -> \`${threadId}\``);
+    const label = info.label?.trim();
+    const display = label && label !== shortName ? `${shortName} (${label})` : shortName;
+    addCodex(codexBoundLines, info.threadId, cwd, display);
   }
 
   const discovered = Array.isArray(codexResult?.discoveredSessions) ? codexResult.discoveredSessions : [];
   for (const d of discovered) {
     if (codexRecentLines.length >= 5) break;
     if (!d?.threadId || seenThreads.has(d.threadId)) continue;
-    seenThreads.add(d.threadId);
-    const idx = nextIdx++;
-    const name = d.threadName || path.win32.basename(d.cwd || "") || d.threadId;
-    items.push({ index: idx, target: "codex", selector: d.threadId, display: name });
-    codexRecentLines.push(`- **[${idx}]** \`${name}\` | \`${d.cwd || "-"}\` -> \`${d.threadId}\``);
+    const name = d.threadName || path.win32.basename(d.cwd || "") || compactName(d.threadId);
+    addCodex(codexRecentLines, d.threadId, d.cwd, name);
   }
 
   return { items, agyLines, codexBoundLines, codexRecentLines };
