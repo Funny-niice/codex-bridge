@@ -4,33 +4,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { queueCodexMessage, materializeImages, appendImagePathsToMessage, startMcpServer } from "./shared.mjs";
+import { queueCodexMessage, materializeImages, appendImagePathsToMessage, startMcpServer, toolResult } from "./shared.mjs";
 
-const BUSY_TTL_MS = 10 * 60 * 1000;
-
-function getBridgeRoot() {
+export function getBridgeRoot() {
   const envDir = process.env.AGY_BRIDGE_DIR?.trim();
   return envDir ? path.resolve(envDir) : path.join(os.homedir(), ".gemini", "agy-bridge");
 }
 
-export function getSessionsDir() {
-  return path.join(getBridgeRoot(), "sessions");
-}
-
-function safeId(sessionId) {
-  return String(sessionId).replace(/[^A-Za-z0-9._-]+/g, "_") || "default";
-}
-
-function getQueueDir(sessionId) {
-  return path.join(getBridgeRoot(), "queues", safeId(sessionId));
-}
-
-function ensureDir(dirPath) {
-  fs.mkdirSync(dirPath, { recursive: true });
-}
-
-function atomicWriteJson(filePath, data) {
-  ensureDir(path.dirname(filePath));
+export function atomicWriteJson(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + "\n", "utf8");
   for (let attempt = 0; ; attempt++) {
@@ -44,7 +26,7 @@ function atomicWriteJson(filePath, data) {
   }
 }
 
-function readJsonSafe(filePath, fallback) {
+export function readJsonSafe(filePath, fallback) {
   try {
     if (!fs.existsSync(filePath)) return fallback;
     const raw = fs.readFileSync(filePath, "utf8").trim();
@@ -52,27 +34,6 @@ function readJsonSafe(filePath, fallback) {
   } catch {
     return fallback;
   }
-}
-
-function readJsonl(filePath) {
-  if (!fs.existsSync(filePath)) return [];
-  const raw = fs.readFileSync(filePath, "utf8");
-  const out = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      out.push(JSON.parse(trimmed));
-    } catch {
-      // ignore malformed trailing line
-    }
-  }
-  return out;
-}
-
-function appendJsonl(filePath, record) {
-  ensureDir(path.dirname(filePath));
-  fs.appendFileSync(filePath, JSON.stringify(record) + "\n", "utf8");
 }
 
 function isPidAlive(pid) {
@@ -85,67 +46,19 @@ function isPidAlive(pid) {
   }
 }
 
-function effectiveStatus(entry) {
-  if (!entry || typeof entry !== "object") return "offline";
-  if (entry.status === "listening") {
-    return isPidAlive(entry.watcherPid) ? "listening" : "offline";
-  }
-  if (entry.status === "busy") {
-    const lastMs = Date.parse(entry.lastSeenAt || "");
-    if (!Number.isNaN(lastMs) && Date.now() - lastMs <= BUSY_TTL_MS) {
-      return "busy";
-    }
-    return "offline";
-  }
-  return "offline";
+export function sidecarPath(...parts) {
+  return path.join(getBridgeRoot(), "sidecar", ...parts);
 }
 
-function legacySessions() {
-  const data = readJsonSafe(path.join(getBridgeRoot(), "sessions.json"), {});
-  return data && typeof data === "object" && !Array.isArray(data) ? data : {};
-}
-
-function updateSession(sessionId, change) {
-  const file = path.join(getSessionsDir(), safeId(sessionId) + ".json");
-  ensureDir(getSessionsDir());
-  // Serialize registration and status changes only for this window.
-  const lock = file + ".lock";
-  for (let attempt = 0; ; attempt++) {
-    try {
-      fs.writeFileSync(lock, String(process.pid), { flag: "wx" });
-      break;
-    } catch (err) {
-      if (err.code !== "EEXIST" || attempt >= 50) throw err;
-      const owner = readJsonSafe(lock, null);
-      if (owner && !isPidAlive(owner)) fs.rmSync(lock, { force: true });
-      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-    }
-  }
-  try {
-    const prev = readJsonSafe(file, null) ?? legacySessions()[sessionId];
-    const next = change(prev);
-    if (next) atomicWriteJson(file, next);
-    return next;
-  } finally {
-    fs.unlinkSync(lock);
-  }
+export function liveSidecar() {
+  const info = readJsonSafe(sidecarPath("status.json"), null);
+  if (Array.isArray(info?.sessions) && Date.now() - info.updated < 30000 && isPidAlive(info.pid)) return info;
+  return null;
 }
 
 export function listSessionsWithStatus() {
-  const sessions = new Map(Object.entries(legacySessions()));
-  const dir = getSessionsDir();
-  if (fs.existsSync(dir)) {
-    for (const name of fs.readdirSync(dir)) {
-      if (!name.endsWith(".json")) continue;
-      const entry = readJsonSafe(path.join(dir, name), null);
-      if (entry?.sessionId) sessions.set(entry.sessionId, entry);
-    }
-  }
-  return Array.from(sessions.values())
-    .map((entry) => ({
-      ...entry,
-      effectiveStatus: effectiveStatus(entry),
-    }))
+  return (liveSidecar()?.sessions || [])
+    .map(entry => ({ ...entry, transport: "sidecar", effectiveStatus: entry.status }))
     .sort((a, b) => String(b.lastSeenAt || "").localeCompare(String(a.lastSeenAt || "")));
 }
 
@@ -156,62 +69,16 @@ function normalizeCwd(p) {
 
 function resolveSession({ sessionId, cwd, label }) {
   const all = listSessionsWithStatus();
-  if (sessionId) {
-    const found = all.find((s) => s.sessionId === sessionId);
-    if (!found) {
-      return { error: `未找到 sessionId="${sessionId}" 的 Antigravity 会话。` };
-    }
-    return { session: found };
-  }
-
-  const pickBest = (candidates) => {
-    const active = candidates.filter((s) => s.effectiveStatus !== "offline");
-    return active[0] || candidates[0];
-  };
-
-  if (cwd) {
-    const targetCwd = normalizeCwd(cwd);
-    const matches = all.filter((s) => normalizeCwd(s.cwd) === targetCwd);
-    if (matches.length === 0) {
-      return { error: `未找到 cwd="${cwd}" 对应的 Antigravity 会话。`, available: all };
-    }
-    return { session: pickBest(matches) };
-  }
-
-  if (label) {
-    const targetLabel = String(label).trim().toLowerCase();
-    const matches = all.filter((s) => String(s.label || "").trim().toLowerCase() === targetLabel);
-    if (matches.length === 0) {
-      return { error: `未找到 label="${label}" 对应的 Antigravity 会话。`, available: all };
-    }
-    return { session: pickBest(matches) };
-  }
-
-  const active = all.filter((s) => s.effectiveStatus !== "offline");
-  if (active.length === 1) {
-    return { session: active[0] };
-  }
-  if (active.length === 0) {
-    return {
-      error: "当前没有在线的 Antigravity 收件箱会话。请先在目标 Antigravity 窗口运行 /agy-inbox（或让它开启收件箱监听）。",
-      available: all,
-    };
-  }
-  return {
-    error: `当前有 ${active.length} 个在线 Antigravity 会话，请指定 sessionId、cwd 或 label。`,
-    available: active,
-  };
-}
-
-function findOutboxReply(sessionId, requestId) {
-  const outboxPath = path.join(getQueueDir(sessionId), "outbox.jsonl");
-  const records = readJsonl(outboxPath);
-  for (let i = records.length - 1; i >= 0; i -= 1) {
-    if (records[i]?.requestId === requestId) {
-      return records[i];
-    }
-  }
-  return null;
+  if (!all.length) return { error: "未找到可用会话，请检查 Antigravity 和 Sidecar 是否已启动。" };
+  const matches = all.filter(s => {
+    if (sessionId) return s.sessionId === sessionId;
+    if (cwd) return s.cwd && normalizeCwd(s.cwd) === normalizeCwd(cwd);
+    if (label) return String(s.label || "").trim().toLowerCase() === String(label).trim().toLowerCase();
+    return true;
+  });
+  if (!matches.length) return { error: "未找到目标 Antigravity 会话，请重新查询列表。" };
+  if (matches.length > 1) return { error: "匹配多个在线会话，请指定 sessionId。", available: matches };
+  return { session: matches[0] };
 }
 
 function sleep(ms) {
@@ -219,34 +86,17 @@ function sleep(ms) {
 }
 
 async function waitForReply(sessionId, requestId, timeoutSeconds) {
-  const existing = findOutboxReply(sessionId, requestId);
-  if (existing) {
-    return {
-      status: existing.status || "completed",
-      sessionId,
-      requestId,
-      reply: existing.reply ?? "",
-      repliedAt: existing.repliedAt || null,
-    };
-  }
-  if (timeoutSeconds <= 0) {
-    return null;
-  }
+  if (!/^direct_[0-9]+_[a-f0-9]+$/.test(requestId)) return { error: "无效的 Sidecar requestId" };
   const deadline = Date.now() + timeoutSeconds * 1000;
-  while (Date.now() < deadline) {
-    await sleep(200);
-    const rec = findOutboxReply(sessionId, requestId);
-    if (rec) {
-      return {
-        status: rec.status || "completed",
-        sessionId,
-        requestId,
-        reply: rec.reply ?? "",
-        repliedAt: rec.repliedAt || null,
-      };
+  for (;;) {
+    const rec = readJsonSafe(sidecarPath("results", requestId + ".json"), null);
+    if (rec?.sessionId === sessionId) return { status: "completed", reply: "", repliedAt: null, ...rec, sessionId, requestId };
+    if (!liveSidecar()) {
+      return { status: "offline", sessionId, requestId, error: "Sidecar 已离线，恢复后请用 agy_wait 查询，勿重发。" };
     }
+    if (Date.now() >= deadline) return null;
+    await sleep(200);
   }
-  return null;
 }
 
 function clampTimeout(val, fallback = 120) {
@@ -254,286 +104,39 @@ function clampTimeout(val, fallback = 120) {
   return Math.max(0, Math.min(300, Math.floor(val)));
 }
 
-function callbackPath(sessionId, requestId) {
-  return path.join(getQueueDir(sessionId), `callback-${safeId(requestId)}.json`);
+function callbackPath(requestId) {
+  return sidecarPath("callbacks", requestId + ".json");
 }
 
-function popCallback(sessionId, requestId) {
-  // Only the process that removes the file owns delivery at the timeout boundary.
-  const pending = callbackPath(sessionId, requestId);
-  const info = readJsonSafe(pending, null);
-  if (info) {
-    try {
-      fs.unlinkSync(pending);
-      return info;
-    } catch (err) {
-      if (err.code === "ENOENT") return null;
-      throw err;
-    }
-  }
-
-  // Honor requests queued before the upgrade.
-  const filePath = path.join(getQueueDir(sessionId), "callbacks.json");
-  const all = readJsonSafe(filePath, {});
-  const legacy = all?.[requestId];
-  if (!legacy) return null;
-  delete all[requestId];
-  atomicWriteJson(filePath, all);
-  return legacy;
-}
-
-// ---------------- CLI modes ----------------
-
-function parseCliArgs(argv) {
-  const flags = {};
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (!arg.startsWith("--")) continue;
-    const key = arg.slice(2);
-    if (key === "listen" || key === "reply" || key === "stdin") {
-      flags[key] = true;
-      continue;
-    }
-    const next = argv[i + 1];
-    if (next !== undefined && !next.startsWith("--")) {
-      flags[key] = next;
-      i += 1;
-    } else {
-      flags[key] = "";
-    }
-  }
-  return flags;
-}
-
-function* inboxRecords(inboxPath, offset) {
-  if (!fs.existsSync(inboxPath) || fs.statSync(inboxPath).size <= offset) return;
-  const fd = fs.openSync(inboxPath, "r");
+function claimCallback(requestId) {
+  const pending = callbackPath(requestId);
+  const claimed = pending + ".sending";
+  // Synchronous return and asynchronous queue delivery compete for the same file.
   try {
-    const buf = Buffer.alloc(65536);
-    let position = offset;
-    let tail = Buffer.alloc(0);
-    while (true) {
-      const count = fs.readSync(fd, buf, 0, buf.length, position);
-      if (!count) return;
-      const bytes = Buffer.concat([tail, buf.subarray(0, count)]);
-      const base = position - tail.length;
-      position += count;
-      let start = 0;
-      let end;
-      while ((end = bytes.indexOf(10, start)) !== -1) {
-        const line = bytes.toString("utf8", start, end);
-        start = end + 1;
-        let record;
-        try {
-          record = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (record?.requestId) yield { record, offset: base + start };
-      }
-      tail = bytes.subarray(start);
-    }
-  } finally {
-    fs.closeSync(fd);
+    fs.renameSync(pending, claimed);
+    return claimed;
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
   }
 }
 
-function loadCursor(cursorPath, inboxPath) {
-  const data = readJsonSafe(cursorPath, {});
-  if (Number.isSafeInteger(data?.offset) && data.offset >= 0) return data.offset;
-  if (!Array.isArray(data?.processedIds)) return 0;
-
-  // The old cursor retained only the last 500 IDs, in consumption order.
-  const processed = new Set(data.processedIds.map(String));
-  let offset = 0;
-  for (const entry of inboxRecords(inboxPath, 0)) {
-    if (processed.has(String(entry.record.requestId))) offset = entry.offset;
-  }
-  atomicWriteJson(cursorPath, { offset });
-  return offset;
-}
-
-function runListenMode(flags) {
-  const sessionId = String(flags.session || process.env.ANTIGRAVITY_CONVERSATION_ID || "").trim();
-  if (!sessionId) {
-    console.error("缺少 --session 且未设置 ANTIGRAVITY_CONVERSATION_ID。");
-    process.exit(2);
-  }
-  const cwd = String(flags.cwd || "").trim();
-  const label = String(flags.label || "").trim();
-  const queueDir = getQueueDir(sessionId);
-  ensureDir(queueDir);
-  const inboxPath = path.join(queueDir, "inbox.jsonl");
-
-  const now = new Date().toISOString();
-  const registered = updateSession(sessionId, (prev = {}) => {
-    if (prev.watcherPid !== process.pid && isPidAlive(prev.watcherPid)) {
-      console.log(JSON.stringify({ status: "error", sessionId, error: `该会话已有监听进程 pid=${prev.watcherPid}` }));
-      return null;
-    }
-    return {
-      sessionId,
-      label: label || prev.label || "",
-      cwd: cwd || prev.cwd || "",
-      watcherPid: process.pid,
-      status: "listening",
-      registeredAt: prev.registeredAt || now,
-      lastSeenAt: now,
-    };
-  });
-  if (!registered) {
-    process.exitCode = 2;
-    return;
-  }
-
-  const markStatus = status => updateSession(sessionId, prev =>
-    prev?.watcherPid === process.pid
-      ? { ...prev, status, watcherPid: null, lastSeenAt: new Date().toISOString() }
-      : null
-  );
-
-  let finished = false;
-  let watcher = null;
-  let timer = null;
-
-  const cleanupHandles = () => {
-    if (watcher) {
-      try {
-        watcher.close();
-      } catch {
-        // ignore
-      }
-      watcher = null;
-    }
-    if (timer) {
-      clearInterval(timer);
-      timer = null;
-    }
-  };
-
-  const markOfflineAndExit = () => {
-    if (finished) return;
-    finished = true;
-    cleanupHandles();
-    try {
-      markStatus("offline");
-    } catch {
-      // ignore
-    }
-    process.exit(0);
-  };
-
-  process.on("SIGINT", markOfflineAndExit);
-  process.on("SIGTERM", markOfflineAndExit);
-
-  const tryConsumeNext = () => {
-    if (finished) return false;
-    const cursorPath = path.join(queueDir, "cursor.json");
-    const offset = loadCursor(cursorPath, inboxPath);
-    const [next] = inboxRecords(inboxPath, offset);
-    if (!next) return false;
-    const nextMsg = next.record;
-
-    finished = true;
-    cleanupHandles();
-
-    atomicWriteJson(cursorPath, { offset: next.offset });
-
-    markStatus("busy");
-
-    const payload = {
-      event: "incoming_message",
-      sessionId,
-      requestId: nextMsg.requestId,
-      from: nextMsg.from || "codex",
-      message: nextMsg.message ?? "",
-      createdAt: nextMsg.createdAt || null,
-      replyHint: `处理完成后请调用 --reply --session "${sessionId}" --request "${nextMsg.requestId}" --file "<utf8-reply-path>" 并重新挂起 --listen`,
-    };
-    process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
-    process.exit(0);
-    return true;
-  };
-
-  if (tryConsumeNext()) return;
-
+export async function notifyCodex(sessionId, requestId, reply) {
+  const claimed = claimCallback(requestId);
+  if (!claimed) return null;
+  const cb = JSON.parse(fs.readFileSync(claimed, "utf8"));
+  const markedReply = `[Antigravity reply | session: ${cb.label || sessionId} | request: ${requestId}]\n${reply}`;
+  let out;
   try {
-    watcher = fs.watch(queueDir, () => {
-      tryConsumeNext();
-    });
-  } catch {
-    watcher = null;
+    out = await queueCodexMessage(cb.threadId, markedReply);
+  } catch (err) {
+    const error = (err?.message || String(err)).split("[Antigravity reply")[0].slice(0, 500);
+    atomicWriteJson(claimed, { ...cb, status: "failed", error, failedAt: new Date().toISOString() });
+    fs.renameSync(claimed, callbackPath(requestId));
+    return { ok: false, threadId: cb.threadId, error };
   }
-  timer = setInterval(() => {
-    tryConsumeNext();
-  }, 500);
-}
-
-function readReplyContent(flags) {
-  if (typeof flags.file === "string" && flags.file) {
-    return fs.readFileSync(flags.file, "utf8");
-  }
-  if (typeof flags["message-base64"] === "string" && flags["message-base64"]) {
-    return Buffer.from(flags["message-base64"], "base64").toString("utf8");
-  }
-  if (flags.stdin) {
-    return fs.readFileSync(0, "utf8");
-  }
-  if (typeof flags.message === "string") {
-    return flags.message;
-  }
-  return null;
-}
-
-async function runReplyMode(flags) {
-  const sessionId = String(flags.session || process.env.ANTIGRAVITY_CONVERSATION_ID || "").trim();
-  const requestId = String(flags.request || "").trim();
-  if (!sessionId || !requestId) {
-    console.error("缺少 --session 或 --request 参数。");
-    process.exit(2);
-  }
-  const reply = readReplyContent(flags);
-  if (reply === null) {
-    console.error("必须提供 --message、--file、--message-base64 或 --stdin 之一。");
-    process.exit(2);
-  }
-  const now = new Date().toISOString();
-  const outboxPath = path.join(getQueueDir(sessionId), "outbox.jsonl");
-  appendJsonl(outboxPath, {
-    requestId,
-    status: "completed",
-    reply,
-    repliedAt: now,
-  });
-
-  updateSession(sessionId, prev => prev && { ...prev, lastSeenAt: now });
-
-  let callbackResult = null;
-  const cb = popCallback(sessionId, requestId);
-  if (cb?.threadId) {
-    const markedReply = `[Antigravity reply | session: ${cb.label || sessionId} | request: ${requestId}]\n${reply}`;
-    try {
-      const out = await queueCodexMessage(cb.threadId, markedReply);
-      callbackResult = {
-        ok: true,
-        threadId: cb.threadId,
-        output: String(out || "").trim(),
-      };
-    } catch (err) {
-      callbackResult = {
-        ok: false,
-        threadId: cb.threadId,
-        error: err?.message || String(err),
-      };
-    }
-  }
-
-  const output = { status: "replied", sessionId, requestId };
-  if (callbackResult) {
-    output.callback = callbackResult;
-  }
-  process.stdout.write(JSON.stringify(output, null, 2) + "\n");
-  process.exit(0);
+  fs.unlinkSync(claimed);
+  return { ok: true, threadId: cb.threadId, output: String(out || "").trim() };
 }
 
 // ---------------- MCP Server mode ----------------
@@ -542,7 +145,7 @@ const TOOLS = [
   {
     name: "agy_list_sessions",
     description:
-      "List registered Antigravity live-window inbox sessions and their status (listening, busy, or offline).",
+      "List Antigravity conversations and status.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -552,7 +155,7 @@ const TOOLS = [
   {
     name: "agy_ask",
     description:
-      "Send a message to an active Antigravity live-window inbox session and wait for its reply.",
+      "Ask an existing Antigravity conversation. Prefer sessionId.",
     inputSchema: {
       type: "object",
       properties: {
@@ -577,7 +180,7 @@ const TOOLS = [
         callbackCodexThread: {
           type: "string",
           description:
-            "Optional Codex Desktop thread UUID. When provided, agy_ask defaults to a 3-second short wait and returns 'queued' immediately so Codex can keep chatting; once Antigravity replies, agy-bridge automatically pushes the reply back into this Codex thread via 'codex.exe queue'.",
+            "Codex thread UUID for automatic delivery if the short wait expires.",
         },
         timeoutSeconds: {
           type: "number",
@@ -608,57 +211,24 @@ const TOOLS = [
   },
 ];
 
-async function handleToolCall(name, args = {}) {
+export async function handleToolCall(name, args = {}) {
   if (name === "agy_list_sessions") {
-    const sessions = listSessionsWithStatus();
-    return { content: [{ type: "text", text: JSON.stringify({ sessions }, null, 2) }] };
+    return { sessions: listSessionsWithStatus() };
   }
 
   if (name === "agy_ask") {
     const message = typeof args.message === "string" ? args.message : "";
     if (!message.trim()) {
-      return {
-        isError: true,
-        content: [{ type: "text", text: JSON.stringify({ error: "message 不能为空" }) }],
-      };
+      return { error: "message 不能为空" };
     }
     const resolved = resolveSession({
       sessionId: args.sessionId,
       cwd: args.cwd,
       label: args.label,
     });
-    if (resolved.error) {
-      return {
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({ error: resolved.error, available: resolved.available || [] }, null, 2),
-          },
-        ],
-      };
-    }
+    if (resolved.error) return { error: resolved.error, available: resolved.available || [] };
     const target = resolved.session;
-    if (target.effectiveStatus === "offline") {
-      return {
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(
-              {
-                error: `目标 Antigravity 会话 (${target.sessionId}) 当前处于 offline 状态。请在对应 Antigravity 窗口执行 /agy-inbox（或开启收件箱监听）后再试。`,
-                session: target,
-              },
-              null,
-              2
-            ),
-          },
-        ],
-      };
-    }
-
-    const requestId = `req_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+    const requestId = `direct_${Date.now()}_${crypto.randomBytes(8).toString("hex")}`;
     const from = typeof args.from === "string" && args.from.trim() ? args.from.trim() : "codex";
     const callbackCodexThread =
       typeof args.callbackCodexThread === "string" ? args.callbackCodexThread.trim() : "";
@@ -668,7 +238,8 @@ async function handleToolCall(name, args = {}) {
     const imagePaths = materializeImages(args.images, path.join(getBridgeRoot(), "uploads"));
     const finalMessage = appendImagePathsToMessage(message, imagePaths);
 
-    appendJsonl(path.join(getQueueDir(target.sessionId), "inbox.jsonl"), {
+    atomicWriteJson(sidecarPath("requests", requestId + ".json"), {
+      sessionId: target.sessionId,
       requestId,
       from,
       message: finalMessage,
@@ -677,42 +248,33 @@ async function handleToolCall(name, args = {}) {
 
     const result = timeoutSeconds > 0 ? await waitForReply(target.sessionId, requestId, timeoutSeconds) : null;
     if (result) {
-      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      return result;
     }
 
     if (callbackCodexThread || timeoutSeconds === 0) {
       const queuedPayload = { status: "queued", sessionId: target.sessionId, requestId };
       if (callbackCodexThread) {
-        atomicWriteJson(callbackPath(target.sessionId, requestId), {
+        atomicWriteJson(callbackPath(requestId), {
           threadId: callbackCodexThread,
           label: target.label || "",
         });
         const raced = await waitForReply(target.sessionId, requestId, 0);
-        if (raced && popCallback(target.sessionId, requestId)) {
-          return { content: [{ type: "text", text: JSON.stringify(raced, null, 2) }] };
+        const claimed = raced && raced.status !== "offline" && claimCallback(requestId);
+        if (claimed) {
+          fs.unlinkSync(claimed);
+          return raced;
         }
         queuedPayload.callbackCodexThread = callbackCodexThread;
         queuedPayload.note =
           "Antigravity is working in the background. When finished, the reply will be pushed back into this Codex thread automatically via codex queue; you can keep chatting.";
       }
-      return { content: [{ type: "text", text: JSON.stringify(queuedPayload, null, 2) }] };
+      return queuedPayload;
     }
     return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            {
-              status: "timeout",
-              sessionId: target.sessionId,
-              requestId,
-              hint: "Call agy_wait with this sessionId and requestId; do not resend.",
-            },
-            null,
-            2
-          ),
-        },
-      ],
+      status: "timeout",
+      sessionId: target.sessionId,
+      requestId,
+      hint: "Call agy_wait with this sessionId and requestId; do not resend.",
     };
   }
 
@@ -720,48 +282,27 @@ async function handleToolCall(name, args = {}) {
     const sessionId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
     const requestId = typeof args.requestId === "string" ? args.requestId.trim() : "";
     if (!sessionId || !requestId) {
-      return {
-        isError: true,
-        content: [{ type: "text", text: JSON.stringify({ error: "sessionId 和 requestId 均不能为空" }) }],
-      };
+      return { error: "sessionId 和 requestId 均不能为空" };
     }
     const timeoutSeconds = clampTimeout(args.timeoutSeconds, 120);
     const result = await waitForReply(sessionId, requestId, timeoutSeconds);
     if (result) {
-      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      return result;
     }
     return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            {
-              status: "pending",
-              sessionId,
-              requestId,
-              hint: "Reply not ready yet; call agy_wait again.",
-            },
-            null,
-            2
-          ),
-        },
-      ],
+      status: "pending",
+      sessionId,
+      requestId,
+      hint: "Reply not ready yet; call agy_wait again.",
     };
   }
 
-  return {
-    isError: true,
-    content: [{ type: "text", text: JSON.stringify({ error: `Unknown tool: ${name}` }) }],
-  };
+  return { error: "Unknown tool: " + name };
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const flags = parseCliArgs(process.argv.slice(2));
-  if (flags.listen) {
-    runListenMode(flags);
-  } else if (flags.reply) {
-    await runReplyMode(flags);
-  } else {
-    startMcpServer("agy-bridge", TOOLS, handleToolCall);
-  }
+if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  startMcpServer("agy-bridge", TOOLS, async (name, args) => {
+    const result = await handleToolCall(name, args);
+    return toolResult(result, !!result.error && !result.status);
+  });
 }

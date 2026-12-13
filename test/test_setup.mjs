@@ -31,7 +31,7 @@ test("Windows setup backs up only changes and limits uninstall to this checkout"
   const mock = String.raw`
     function Get-CimInstance {
       $i = 0
-      foreach ($suffix in @('\dist\agy-mcp-server.mjs" --listen', '\dist\mcp-server.mjs" --wait',
+      foreach ($suffix in @('\dist\mcp-server.mjs" --wait',
         '\dingtalk\src\index.mjs"', '-other\dist\mcp-server.mjs" --wait', '\dist\agy-mcp-server.mjs"')) {
         [pscustomobject]@{ ProcessId = ++$i; CommandLine = 'node "' + $env:TEST_ROOT + $suffix }
       }
@@ -52,11 +52,12 @@ test("Windows setup backs up only changes and limits uninstall to this checkout"
   assert.equal(fs.readFileSync(local, "utf8"), "new version");
   assert.equal(fs.statSync(local).mtimeMs, fs.statSync(source).mtimeMs);
   const output = run("-Uninstall");
-  assert.deepEqual(output.match(/mock-stop=\d/g), ["mock-stop=1", "mock-stop=2", "mock-stop=3"]);
+  assert.deepEqual(output.match(/mock-stop=\d/g), ["mock-stop=1", "mock-stop=2"]);
   assert.equal(fs.readFileSync(config, "utf8"), before + after);
   const backups = fs.readdirSync(home).filter(x => x.endsWith(".bak")).sort();
   assert.deepEqual(backups.map(x => fs.readFileSync(path.join(home, x), "utf8")), [original, updated]);
   for (const dir of [state, inbox, uploads]) assert.ok(fs.existsSync(dir));
+  fs.mkdirSync(path.join(inbox, "sidecar", "requests"), { recursive: true });
   run("-Uninstall -PurgeState");
   for (const dir of [state, inbox, uploads]) assert.ok(!fs.existsSync(dir));
   assert.ok(fs.existsSync(local));

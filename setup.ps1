@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [switch]$CopyCodexExe,
     [switch]$RegisterAgyBridge,
@@ -79,12 +79,11 @@ if ($newText -cne $text) {
 function Stop-BridgeProcesses {
     $root = [regex]::Escape($PSScriptRoot.TrimEnd('\'))
     $prefix = '^\s*(?:"[^"]+"|\S+)\s+"?' + $root + '\\'
-    $listener = $prefix + 'dist\\agy-mcp-server\.mjs"?\s+--listen(?:\s|$)'
     $waiter = $prefix + 'dist\\mcp-server\.mjs"?\s+(?:--ssh-target(?:=|\s+)\S+\s+)?--wait(?:\s|$)'
     $gateway = $prefix + 'dingtalk\\src\\index\.mjs"?(?:\s|$)'
     foreach ($proc in Get-CimInstance Win32_Process -Filter "Name = 'node.exe'") {
         $cmd = ([string]$proc.CommandLine).Replace('/', '\')
-        if ($cmd -match $listener -or $cmd -match $waiter -or $cmd -match $gateway) {
+        if ($cmd -match $waiter -or $cmd -match $gateway) {
             Write-Host "Stopping bridge node process $($proc.ProcessId)"
             Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
         }
@@ -124,7 +123,7 @@ function Remove-BridgeState {
         # Custom state roots may point at a shared directory by mistake.
         if (($env:CODEX_BRIDGE_STATE_DIR -and $target -eq $state) -or ($env:AGY_BRIDGE_DIR -and $target -eq $inbox)) {
             foreach ($entry in Get-ChildItem -LiteralPath $actual -Force) {
-                if ($entry.Name -notmatch '^(sessions|queues|uploads|sessions\.json|threads\.json)(\..*tmp.*)?$') {
+                if ($entry.Name -notmatch '^(sessions|queues|uploads|sidecar|sessions\.json|threads\.json)(\..*tmp.*)?$') {
                     throw "Unexpected content in state directory: $($entry.FullName)"
                 }
             }

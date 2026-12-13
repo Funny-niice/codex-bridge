@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getCodexHome, installedCodexExe, resolveCodexExe } from "./shared.mjs";
 import { walkJsonlFiles, loadBindings, THREADS_FILE } from "./mcp-server.mjs";
-import { getSessionsDir, listSessionsWithStatus } from "./agy-mcp-server.mjs";
+import { liveSidecar } from "./agy-mcp-server.mjs";
 import { loadDotEnv } from "../dingtalk/src/router.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -66,15 +66,9 @@ try {
   fail("无法读取 " + THREADS_FILE + "，请检查权限和 JSON 格式。");
 }
 
-const sessions = listSessionsWithStatus();
-if (!sessions.length) warn("Antigravity 暂无收件箱，请运行 /agy-inbox。");
-else ok("Antigravity " + getSessionsDir() + "，含旧版会话共 " + sessions.length + " 个");
-for (const s of sessions) {
-  const label = "Antigravity " + (s.label || s.sessionId) + " " + s.effectiveStatus;
-  if (s.effectiveStatus === "offline") warn(label + "，请重新运行 /agy-inbox。");
-  else ok(label);
-}
-
+const bridge = liveSidecar();
+if (bridge) ok("Antigravity Sidecar 在线，发现 " + bridge.sessions.length + " 个会话");
+else warn("Sidecar 未连接，请打开 Antigravity 并启用 codex-bridge/bridge。");
 const config = path.join(home, "config.toml");
 try {
   const toml = fs.existsSync(config) ? fs.readFileSync(config, "utf8") : "";

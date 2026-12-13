@@ -90,6 +90,20 @@ test("exact and longest parent bindings select one thread and suppress repeat se
   });
 });
 
+test("concurrent codex_ask calls reserve a single send per thread", async t => {
+  const { root, log, env, args, client } = fixture(t);
+  fs.writeFileSync(log, "");
+  const sent = path.join(root, "sent.txt");
+  fs.writeFileSync(env.CODEX_EXE, `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(sent)}, "x");`);
+  await client(async call => {
+    const ask = () => call("codex_ask", { threadId: args.threadId, message: "hi", timeoutSeconds: 0 });
+    const results = await Promise.all([ask(), ask(), ask()]);
+    assert.deepEqual(results.map(r => r.status).sort(), ["in_flight", "in_flight", "queued"]);
+    assert.equal(new Set(results.map(r => r.request_id)).size, 1);
+    assert.equal(fs.readFileSync(sent, "utf8"), "x");
+  });
+});
+
 test("both servers accept leading newlines and Content-Type before Content-Length", () => {
   const request = JSON.stringify({ id: "中文", method: "initialize" });
   const input = `\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(request)}\r\n\r\n${request}`;

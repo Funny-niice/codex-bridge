@@ -40,7 +40,7 @@ Verify the plugin under **Customizations → Installed** in Antigravity and open
 ## Features
 
 - **Cross-Machine & DingTalk Image Transfer**: `codex_ask` and `agy_ask` accept `images` (`dataBase64` / `path`) to materialize images directly on the receiver machine over MCP/SSH; the DingTalk gateway also downloads incoming DM/rich-text images and forwards their local paths.
-- **Bidirectional Mode: Codex → Antigravity Live-Window Inbox**: Adds `agy-mcp-server.mjs` and the `/agy-inbox` skill so Codex Desktop can call `agy_ask` to message an open Antigravity live window with **zero idle LLM token consumption**, targeting by `sessionId` / `cwd` / `label` locally or over Tailscale SSH.
+- **Codex → Antigravity** supports [Sidecar](#bidirectional-mode) delivery to existing conversations locally or over SSH.
 - **Remote SSH Passthrough**: Run Antigravity (Machine A) and Codex Desktop (Machine B) on separate Windows machines over Tailscale/LAN. With `--ssh-target <user>@<tailscale-ip>` (or `CODEX_BRIDGE_SSH_TARGET`) and `dist/run.cmd` (auto-detecting bundled `dist/node.exe`, `%ProgramFiles%\nodejs\node.exe`, or `node`), `wait_command` (including `--wait` timeout follow-ups) automatically preserves `ssh -o BatchMode=yes` and `--ssh-target` for non-blocking remote background waits.
 - **Non-Blocking Chat While Waiting**:
   - `codex_ask` defaults to a **3-second short wait** (instant answers return right away; longer Codex turns return `status: "queued"` + a ready-to-run `wait_command` without locking the chat).
@@ -101,14 +101,17 @@ Verify the plugin under **Customizations → Installed** in Antigravity and open
   }
   ```
 
-## Bidirectional Mode: Codex → Antigravity Live-Window Inbox
+## Bidirectional mode
 
-Allows **Codex Desktop** to send messages directly to an open **Google Antigravity** live conversation and wait for replies, with **zero idle LLM token consumption**.
+1. **Enable the Antigravity Sidecar once.** With the plugin installed at `~/.gemini/config/plugins/codex-bridge`, merge this entry into `~/.gemini/config/config.json`. Keep all existing settings and other sidecars. Requires Antigravity App on Windows and Node.js on PATH.
 
-1. **Arm / pause the inbox in Antigravity**:
-   - Start: Run `/agy-inbox` or say *"开启收件箱监听"* in the target window (0-token idle wait).
-   - Pause / resume: Say *"停止收件箱监听"* / *"继续监听"*.
-   - Multi-window targeting: Codex can target by `sessionId`, `cwd`, or `label` (optional when only one session is active).
+   ```json
+   { "sidecars": { "codex-bridge/bridge": { "enabled": true } } }
+   ```
+
+   - Check connectivity with `npm run doctor`. Set the entry to `false` before uninstalling or to disable it. MCP registration alone leaves the Sidecar disabled.
+   - Discovery runs every 10 seconds. Codex and authorized DingTalk users can send messages as you to existing conversations visible to the app. Limit access to trusted users. Prefer `sessionId` and require it for ambiguous labels or paths.
+   - Requests run sequentially per conversation for up to one hour. Results remain locally for about seven days. The Sidecar uses local `agentapi` and watches new `transcript.jsonl` records. After an interruption, check the conversation or use `agy_wait` before resending. Use the same `AGY_BRIDGE_DIR` for the Sidecar, MCP and gateway.
 2. **Register `agy_bridge` in Codex's `~/.codex/config.toml` (local)**:
    ```toml
    [mcp_servers.agy_bridge]
@@ -163,7 +166,7 @@ Old versions have no `manage.cmd` or `setup.ps1`, so clean up manually. Fully qu
 | :--- | :--- | :--- |
 | `%USERPROFILE%\.gemini\config\plugins\codex-bridge` | Old plugin, including `threads.json` bindings and DingTalk `dingtalk\.env` / `.state.json` / `node_modules` | **Delete**. To keep bindings, first copy its `threads.json` to `%USERPROFILE%\.gemini\codex-bridge\`; back up `dingtalk\.env` if needed |
 | `%USERPROFILE%\.gemini\config\plugins\codex-bridge-<name>` | Hand-made remote SSH plugins (e.g. `codex-bridge-serena`) | **Delete**, then re-add via menu "7" |
-| `%USERPROFILE%\.gemini\agy-bridge` | Inbox state (session registry, queues) | Optional; `/agy-inbox` recreates it |
+| `%USERPROFILE%\.gemini\agy-bridge` | Inbox state (session registry, queues) | Disable the Sidecar and drain pending requests before cleanup |
 | `[mcp_servers.agy_bridge]` and hand-written `agy_bridge_remote` sections in `%USERPROFILE%\.codex\config.toml` | Codex registrations | Keep when reinstalling to the same path; otherwise remove them (back up first) |
 | `%USERPROFILE%\.codex\bin\codex.exe` | Codex copy for SSH | Keep; refresh with `setup.ps1 -CopyCodexExe` when `doctor` reports it stale |
 
@@ -185,7 +188,7 @@ Then install via [Quick start](#quick-start).
 Easiest: run `manage.cmd` in the plugin directory, choose "6" (it can also delete the plugin directory), then reinstall via [Quick start](#quick-start). Manual steps follow.
 
 1. Commit and push any source changes you want to keep to your own remote. Back up `dingtalk/.env` outside the checkout. Never commit secrets. Run `npm run doctor` to verify binding migration. The gateway keeps `.env`, `.state.json` and `uploads/` in `dingtalk/`. Back up routes and images separately if needed.
-2. Run `.\setup.ps1 -Uninstall` from the plugin root. It backs up `config.toml` before removing `[mcp_servers.agy_bridge]` and stops listeners, waiters and the gateway launched with absolute script paths in this checkout. The checkout and `~/.codex/bin/codex.exe` remain.
+2. Disable the Sidecar, then run `.\setup.ps1 -Uninstall` from the plugin root. It backs up `config.toml` before removing `[mcp_servers.agy_bridge]` and stops waiters and the gateway launched with absolute script paths in this checkout. The checkout and `~/.codex/bin/codex.exe` remain.
 3. To erase shared data, use `.\setup.ps1 -Uninstall -PurgeState` in step 2. It lists and deletes the inbox directory (default `%USERPROFILE%\.gemini\agy-bridge`), the shared binding directory and `~/.codex/bridge-uploads`. Environment overrides apply. This affects every installation sharing these directories. Any remaining legacy `threads.json` may be imported again.
 4. Close Antigravity and Codex, leave the checkout and delete the old plugin folder. Repeat the `git clone` step in [Quick start](#quick-start), enter the new checkout and run `.\setup.ps1 -RegisterAgyBridge`. Add `-SetupDingTalk` if needed and restore your backed-up `.env`. Finish with `npm run doctor`.
 

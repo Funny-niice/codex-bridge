@@ -1,13 +1,13 @@
 {
   "name": "codex-bridge",
   "displayName": "Codex Desktop Bridge",
-  "version": "1.7.0",
-  "description": "Global bidirectional MCP bridge between Google Antigravity and live OpenAI Codex Desktop sessions (including a 0-token live-window inbox and an optional DingTalk Stream gateway).",
+  "version": "2.0.0",
+  "description": "Global bidirectional MCP bridge between Google Antigravity and live OpenAI Codex Desktop sessions (including an optional Antigravity Sidecar and DingTalk Stream gateway).",
   "repository": "https://github.com/Funny-niice/codex-bridge",
   "suggestedPrompts": [
     "列出当前项目可用的 Codex 桌面端会话并绑定",
     "让 Codex 审查当前项目的架构和改动，暂不修改文件",
     "继续等待刚才超时的 Codex 回复",
-    "开启当前窗口的收件箱监听（接收 Codex 消息）"
+    "检查 Antigravity Sidecar 的连接状态"
   ]
 }

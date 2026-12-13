@@ -1,6 +1,6 @@
 # DingTalk Stream Gateway (`dingtalk-bridge`)
 
-通过钉钉 **Stream 模式**（WebSocket 长连接，无需公网 IP），把手机/电脑钉钉消息同时桥接到 **Codex Desktop** 和 **Antigravity 活窗口收件箱**。
+通过钉钉 **Stream 模式**（WebSocket 长连接，无需公网 IP），把手机/电脑钉钉消息同时桥接到 **Codex Desktop** 和 **Antigravity 已有会话**。
 
 ## 1. 填入密钥
 
@@ -34,7 +34,7 @@ npm start
 - `/use a1` 切换到 Antigravity，`/use c1` 切换到 Codex。编号不区分大小写，可省略斜杠并附带问题，如 `use C1 你好`。编号以当前聊天最近一次列表为准。
 - `/codex <问题>`：发给默认 Codex 会话（不加前缀默认也走 `DEFAULT_TARGET`）
 - `/codex @<threadId或项目路径> <问题>`：发给指定 Codex 会话
-- `/agy <问题>`：发给当前在线的 Antigravity 活窗口（需先在该窗口开启 `/agy-inbox`）
+- `/agy <问题>`：发给选中的 Antigravity 会话。按[主文档](../README.md#双向通信)启用 Sidecar 后，可直接向已有会话发送消息。默认列表显示最近 8 个，`/list full` 显示全部。钉钉白名单内的用户能访问这些会话，请仅授权可信人员。
 - `/agy @<label|cwd|sessionId> <问题>`：发给指定 Antigravity 窗口
 - `/help`：显示指令帮助
 

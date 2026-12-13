@@ -59,7 +59,7 @@ function Invoke-Update {
 
 function Invoke-Uninstall {
     Write-Host '卸载将会：'
-    Write-Host '  - 停止从本目录启动的收件箱监听、Codex 等待和钉钉网关进程'
+    Write-Host '  - 请先在 Antigravity 禁用 Sidecar。卸载会停止从本目录启动的 Codex 等待和钉钉网关进程'
     Write-Host '  - 从 Codex 的 config.toml 移除 agy_bridge 注册，修改前自动备份'
     Write-Host ''
     if (-not (Confirm-Yes '确认卸载？')) { $global:LASTEXITCODE = 1; return }

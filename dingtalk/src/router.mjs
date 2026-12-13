@@ -1,5 +1,7 @@
 import { ALLOWED_IMAGE_EXTS } from "../../dist/shared.mjs";
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
+import os from "node:os";
 import { spawn } from "node:child_process";
 import path from "node:path";
 
@@ -133,6 +135,25 @@ export function compactName(value) {
   return value.replace(/([\da-f]{8})-(?:[\da-f]{4}-){3}[\da-f]{12}/gi, "$1…");
 }
 
+function truncateText(text, maxLen = 18) {
+  const s = String(text || "").trim();
+  return s.length > maxLen ? `${s.slice(0, maxLen)}…` : s;
+}
+
+function formatProjectName(cwd, title, fallback = "") {
+  const project = cwd ? path.win32.basename(cwd) : "";
+  return truncateText(project || title || fallback);
+}
+
+function formatSessionDisplay(cwd, title, fallback = "") {
+  const project = cwd ? path.win32.basename(cwd) : "";
+  const cleanTitle = String(title || "").trim();
+  if (project && cleanTitle && project.toLowerCase() !== cleanTitle.toLowerCase()) {
+    return `${project} · ${truncateText(cleanTitle)}`;
+  }
+  return truncateText(project || cleanTitle || fallback);
+}
+
 /**
  * Build the list and its routing table together so displayed numbers always match /use.
  */
@@ -143,21 +164,36 @@ export function buildIndexedList(agyResult, codexResult, { full = false } = {}) 
   const codexRecentLines = [];
   let nextCodex = 1;
 
+  const seenAgyCwds = new Set();
   const sessions = Array.isArray(agyResult?.sessions) ? agyResult.sessions : [];
   for (const s of sessions) {
     if (!full && s.effectiveStatus === "offline") continue;
-    if (agyLines.length >= 8) break;
+    const cwdKey = typeof s.cwd === "string" && s.cwd.trim() ? s.cwd.trim().toLowerCase() : "";
+    if (!full && cwdKey) {
+      if (seenAgyCwds.has(cwdKey)) continue;
+      seenAgyCwds.add(cwdKey);
+    }
+    if (!full && agyLines.length >= 8) break;
     const index = `a${agyLines.length + 1}`;
-    const display = s.label || path.win32.basename(s.cwd || "") || compactName(s.sessionId);
+    const display = full
+      ? formatSessionDisplay(s.cwd, s.label, compactName(s.sessionId))
+      : formatProjectName(s.cwd, s.label, compactName(s.sessionId));
     items.push({ index, target: "agy", selector: s.sessionId, display });
+    const statusTag = full
+      ? ` (\`${s.effectiveStatus}\`)`
+      : s.effectiveStatus === "busy"
+        ? " (`运行中`)"
+        : "";
     const details = full ? ` | \`${s.cwd || "-"}\` | \`${s.sessionId}\`` : "";
-    agyLines.push(`- **[${index}]** \`${display}\` (\`${s.effectiveStatus}\`)${details}`);
+    agyLines.push(`- **[${index}]** \`${display}\`${statusTag}${details}`);
   }
 
   const seenThreads = new Set();
+  const seenCodexCwds = new Set();
   function addCodex(lines, threadId, cwd, display) {
     const index = `c${nextCodex++}`;
     seenThreads.add(threadId);
+    if (cwd) seenCodexCwds.add(cwd.trim().toLowerCase());
     items.push({ index, target: "codex", selector: threadId, display });
     const details = full ? ` | \`${cwd || "-"}\` -> \`${threadId}\`` : "";
     lines.push(`- **[${index}]** \`${display}\`${details}`);
@@ -165,17 +201,22 @@ export function buildIndexedList(agyResult, codexResult, { full = false } = {}) 
 
   for (const [cwd, info] of Object.entries(codexResult?.bindings || {}).slice(0, 8)) {
     if (!info?.threadId) continue;
-    const shortName = path.win32.basename(cwd) || cwd;
-    const label = info.label?.trim();
-    const display = label && label !== shortName ? `${shortName} (${label})` : shortName;
+    const display = full
+      ? formatSessionDisplay(cwd, info.label)
+      : formatProjectName(cwd, info.label);
     addCodex(codexBoundLines, info.threadId, cwd, display);
   }
 
   const discovered = Array.isArray(codexResult?.discoveredSessions) ? codexResult.discoveredSessions : [];
+  const recentLimit = full ? 5 : 3;
   for (const d of discovered) {
-    if (codexRecentLines.length >= 5) break;
+    if (codexRecentLines.length >= recentLimit) break;
     if (!d?.threadId || seenThreads.has(d.threadId)) continue;
-    const name = d.threadName || path.win32.basename(d.cwd || "") || compactName(d.threadId);
+    const cwdKey = typeof d.cwd === "string" && d.cwd.trim() ? d.cwd.trim().toLowerCase() : "";
+    if (!full && cwdKey && seenCodexCwds.has(cwdKey)) continue;
+    const name = full
+      ? formatSessionDisplay(d.cwd, d.threadName, compactName(d.threadId))
+      : formatProjectName(d.cwd, d.threadName, compactName(d.threadId));
     addCodex(codexRecentLines, d.threadId, d.cwd, name);
   }
 
@@ -206,6 +247,24 @@ function parseTargetBody(target, body, activeTarget, activeSelector) {
 /**
  * Spawn an MCP stdio server (NDJSON) for one or more tool calls, then close cleanly.
  */
+// Custom MCP paths and environment overrides still run in isolated child processes.
+async function withBridge(scriptPath, fn, options = {}) {
+  const script = path.resolve(scriptPath);
+  if (!options.env && script === fileURLToPath(new URL("../../dist/mcp-server.mjs", import.meta.url))) {
+    const { handleToolCall } = await import("../../dist/mcp-server.mjs");
+    return fn(handleToolCall);
+  }
+  if (!options.env && script === fileURLToPath(new URL("../../dist/agy-mcp-server.mjs", import.meta.url))) {
+    const { handleToolCall } = await import("../../dist/agy-mcp-server.mjs");
+    return fn(async (name, args) => {
+      const data = await handleToolCall(name, args);
+      if (data.error && !data.status) throw Error(data.error);
+      return data;
+    });
+  }
+  return withMcpClient(scriptPath, fn, options);
+}
+
 export async function withMcpClient(scriptPath, fn, options = {}) {
   const proc = spawn(process.execPath, [scriptPath], {
     env: { ...process.env, ...(options.env || {}) },
@@ -221,7 +280,7 @@ export async function withMcpClient(scriptPath, fn, options = {}) {
     stderr += chunk.toString("utf8");
   });
 
-  proc.stdout.on("data", (chunk) => {
+  proc.stdout.setEncoding("utf8").on("data", (chunk) => {
     buf += chunk.toString("utf8");
     while (true) {
       const idx = buf.indexOf("\n");
@@ -306,7 +365,7 @@ export async function withMcpClient(scriptPath, fn, options = {}) {
 }
 
 export async function callMcpTool(scriptPath, toolName, args = {}, timeoutMs = 150000, options = {}) {
-  return withMcpClient(scriptPath, (call) => call(toolName, args, timeoutMs), options);
+  return withBridge(scriptPath, (call) => call(toolName, args, timeoutMs), options);
 }
 
 /**
@@ -359,7 +418,7 @@ export async function askCodex(codexScriptPath, { targetSelector, message, maxWa
     }
   }
 
-  return withMcpClient(
+  return withBridge(
     codexScriptPath,
     async (call) => {
       if (!targetSelector || needShortResolve) {
@@ -417,7 +476,7 @@ export async function askAntigravity(agyScriptPath, { targetSelector, message, m
     }
   }
 
-  return withMcpClient(
+  return withBridge(
     agyScriptPath,
     async (call) => {
       const deadline = maxWaitSeconds > 0 ? Date.now() + maxWaitSeconds * 1000 : Infinity;
@@ -451,6 +510,24 @@ const FILE_EXTS = new Set([".pdf", ".txt", ".md", ".log", ".csv", ".json", ".zip
 export const MAX_REPLY_BYTES = 20 * 1024 * 1024;
 
 export function parseReplyAttachments(reply) {
+  let unresolvedRoot = false;
+  const sensitive = [
+    path.join(os.homedir(), ".codex"),
+    path.join(os.homedir(), ".ssh"),
+    fileURLToPath(new URL("../", import.meta.url)),
+  ].flatMap(dir => {
+    const root = path.resolve(dir);
+    try {
+      return [root, fs.realpathSync(root)];
+    } catch (err) {
+      if (err.code !== "ENOENT") unresolvedRoot = true;
+      return [root];
+    }
+  });
+  const blocked = file => sensitive.some(root => {
+    const relative = path.relative(root, file);
+    return relative === "" || (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep));
+  });
   const files = [];
   const skipped = [];
   const seen = new Set();
@@ -467,6 +544,8 @@ export function parseReplyAttachments(reply) {
     if (!path.isAbsolute(file) || /^[\\/]{2}/.test(file) ||
         (process.platform === "win32" && !/^[a-z]:[\\/][^:]+$/i.test(file))) {
       skipped.push(name + "（需要本机绝对路径）");
+    } else if (unresolvedRoot || blocked(file)) {
+      skipped.push(name + "（禁止访问敏感目录）");
     } else if (!image && (marker === undefined || !FILE_EXTS.has(ext))) {
       skipped.push(name + "（类型不允许）");
     } else if (files.length >= 5) {
@@ -474,9 +553,11 @@ export function parseReplyAttachments(reply) {
     } else {
       try {
         const stat = fs.lstatSync(file);
-        if (!stat.isFile()) skipped.push(name + "（非普通文件）");
+        const real = fs.realpathSync(file);
+        if (blocked(real)) skipped.push(name + "（禁止访问敏感目录）");
+        else if (!stat.isFile()) skipped.push(name + "（非普通文件）");
         else if (stat.size > MAX_REPLY_BYTES) skipped.push(name + "（超过 20 MB）");
-        else files.push({ file, name, image, type: ext.slice(1) });
+        else files.push({ file: real, name, image, type: ext.slice(1) });
       } catch {
         skipped.push(name + "（不存在或不可读）");
       }

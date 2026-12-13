@@ -52,7 +52,7 @@ npm run doctor
 ## 核心特性
 
 - **跨机传图与钉钉传图**：`codex_ask` 与 `agy_ask` 支持 `images`（`dataBase64` / `path`）将图片经由现有 MCP/SSH 通道自动落盘到接收端本机再附带路径；钉钉网关支持接收单聊图片及富文本内嵌图片并自动下载转发给目标 Agent。
-- **双向通信：Codex → Antigravity 活窗口收件箱**：新增 `agy-mcp-server.mjs` 与 `/agy-inbox` Skill，支持从 Codex 桌面端通过 `agy_ask` 主动向 Antigravity 正在打开的活窗口发消息并等待回复；闲置监听期间 **0 Token 消耗**，支持按 `sessionId` / `cwd` / `label` 精准路由，同时兼容本机与 Tailscale SSH 跨机调用。
+- **Codex → Antigravity** 支持通过 [Sidecar](#双向通信) 向已有会话发消息，兼容本机和 SSH。
 - **跨电脑 SSH 透传**：支持 Antigravity（A 机）与 Codex 桌面端（B 机）分离部署（如通过 Tailscale 组网）。通过 `--ssh-target <user>@<tailscale-ip>`（或环境变量 `CODEX_BRIDGE_SSH_TARGET`）与内置 `dist/run.cmd`（自动探测同目录 `dist/node.exe`、`%ProgramFiles%\nodejs\node.exe` 或全局 `node`），`wait_command`（含 `--wait` 超时续等）会自动附带 `ssh -o BatchMode=yes` 与 `--ssh-target` 前缀，实现跨机后台无阻塞等待。
 - **边等边聊 + 自动唤醒**：
   - `codex_ask` 默认只短等 **3 秒**（简单问题秒回；长任务立刻返回 `status: "queued"` 与 `wait_command`，绝不卡死主对话）。
@@ -129,14 +129,17 @@ npm run doctor
 
 ---
 
-## 双向通信：Codex → Antigravity 活窗口收件箱
+## 双向通信
 
-支持从 **Codex 桌面端** 主动向 **Antigravity 正在打开的活窗口** 发送消息并等待回复，闲置等待期间 **0 Token 消耗**。
+1. **一次启用 Antigravity Sidecar**。插件安装在 `~/.gemini/config/plugins/codex-bridge` 时，将以下内容合并到 `~/.gemini/config/config.json`，保留其他设置和已有的 `sidecars` 条目。需要 Windows 上的 Antigravity App 和可从 PATH 运行的 Node.js。
 
-1. **在 Antigravity 窗口开启/暂停监听**：
-   - 开启：输入 `/agy-inbox` 或对它说 `“开启收件箱监听”`（自动挂起后台只读监听，不设超时唤醒，闲置 0 Token）。
-   - 暂停 / 恢复：说 `“停止收件箱监听”` / `“继续监听”`。
-   - 多窗口路由：Codex 可按 `sessionId`、`cwd`（工作区路径）或 `label`（标签）精准发给指定窗口；仅有一个在线窗口时可省略。
+   ```json
+   { "sidecars": { "codex-bridge/bridge": { "enabled": true } } }
+   ```
+
+   - 用 `npm run doctor` 查看连接状态。停用或卸载前将该项改为 `false`。单独注册 MCP 不会启用 Sidecar。
+   - 启用后，每 10 秒发现应用可见的已有会话，无需手动监听。Codex 和获准的钉钉用户能以用户身份向这些会话发消息。请仅向可信用户开放。优先使用 `sessionId`，同名或同路径有多个在线会话时必须指定 ID。
+   - 同一会话串行处理，最长等待 1 小时，结果在本机保留约 7 天。接收端通过本机 `agentapi` 发送，读取新增的 `transcript.jsonl` 确认回复。若中断或身份不明，先查原会话或用 `agy_wait` 查询，避免重发。Sidecar、MCP 和网关须使用相同的 `AGY_BRIDGE_DIR`。
 2. **在本机 Codex 的 `~/.codex/config.toml` 中注册 `agy_bridge`**：
    ```toml
    [mcp_servers.agy_bridge]
@@ -193,7 +196,7 @@ npm run doctor
 | :--- | :--- | :--- |
 | `%USERPROFILE%\.gemini\config\plugins\codex-bridge` | 旧插件本体，含项目绑定 `threads.json`、钉钉 `dingtalk\.env` / `.state.json` / `node_modules` | **删除**。要保留绑定，先把其中的 `threads.json` 复制到 `%USERPROFILE%\.gemini\codex-bridge\`；要保留钉钉配置，先备份 `dingtalk\.env` |
 | `%USERPROFILE%\.gemini\config\plugins\codex-bridge-<名称>` | 手动建的远程 SSH 插件（如 `codex-bridge-serena`） | **删除**，重装后用菜单“7. 远程机器”重新添加 |
-| `%USERPROFILE%\.gemini\agy-bridge` | 收件箱状态（会话注册、收发队列） | 可删，重开 `/agy-inbox` 会自动重建 |
+| `%USERPROFILE%\.gemini\agy-bridge` | 收件箱状态（会话注册、收发队列） | 含待发请求，停用 Sidecar 并确认队列为空后再清理 |
 | `%USERPROFILE%\.codex\config.toml` 中的 `[mcp_servers.agy_bridge]`，以及手写的 `agy_bridge_remote` 等段 | Codex 侧注册 | 重装回原位置可保留；插件路径变了或不再使用就删掉该段（先备份） |
 | `%USERPROFILE%\.codex\bin\codex.exe` | 为 SSH 场景复制的 Codex 副本 | 保留；`doctor` 提示过期时用 `setup.ps1 -CopyCodexExe` 刷新 |
 
@@ -217,7 +220,7 @@ Remove-Item -Recurse -Force "$env:USERPROFILE\.gemini\agy-bridge" -ErrorAction S
 最简单的方式：在插件目录运行 `manage.cmd`，选择“6. 卸载”（可同时删除插件目录），再按[快速开始](#快速开始)重新安装。下面是手动步骤。
 
 1. 如有需要保留的源码改动，先提交并推送到自己的远端。单独备份 `dingtalk/.env` 到插件目录之外，切勿将密钥提交到 Git。运行 `npm run doctor` 确认绑定已迁移。钉钉的 `.env`、`.state.json` 和 `uploads/` 仍在 `dingtalk/`，需要保留的路由和图片也要备份。
-2. 在待卸载的插件根目录运行 `.\setup.ps1 -Uninstall`。脚本在修改前备份 `config.toml`，移除 `[mcp_servers.agy_bridge]`，停止从本目录绝对路径启动的收件箱监听、Codex 等待和钉钉网关。保留插件目录和 `~/.codex/bin/codex.exe`。
+2. 先禁用 Sidecar，再在待卸载的插件根目录运行 `.\setup.ps1 -Uninstall`。脚本在修改前备份 `config.toml`，移除 `[mcp_servers.agy_bridge]`，停止从本目录绝对路径启动的 Codex 等待和钉钉网关。保留插件目录和 `~/.codex/bin/codex.exe`。
 3. 默认保留状态。仅当要清空数据时，才将上一步命令改为 `.\setup.ps1 -Uninstall -PurgeState`。脚本会先列出再删除收件箱目录（默认 `%USERPROFILE%\.gemini\agy-bridge`）、统一绑定目录和 `~/.codex/bridge-uploads`。环境变量覆盖也会生效。多个安装共用这些目录时会一起受影响。旧插件的 `threads.json` 如果仍在，下次读取可能再次迁移。
 4. 关闭 Antigravity 和 Codex，离开并删除旧插件目录。按[快速开始](#快速开始)重新 `git clone`，进入新目录，运行 `.\setup.ps1 -RegisterAgyBridge`。需要钉钉时加 `-SetupDingTalk`，恢复备份的 `.env`。最后运行 `npm run doctor`。
 

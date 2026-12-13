@@ -574,7 +574,7 @@ const TOOLS = [
   {
     name: "codex_ask",
     description:
-      "Send a message to the live OpenAI Codex Desktop session bound to a project (via `codex.exe queue`) without shell quoting bugs or thread-store lock conflicts. Defaults to a 3s short wait so long Codex turns return `status: 'queued'` + `wait_command` immediately without blocking the user chat; launch `wait_command` via `run_command` (WaitMsBeforeAsync: 500) to wait asynchronously in the background and auto-wake on completion, or call `codex_wait` with the returned request_id. Never resend on 'queued', 'timeout', or 'in_flight'.",
+      "Ask a Codex thread. After 3s use wait_command in the background or codex_wait. Never resend queued, timeout or in_flight requests.",
     inputSchema: {
       type: "object",
       properties: {
@@ -622,7 +622,7 @@ const TOOLS = [
   {
     name: "codex_wait",
     description:
-      "Check or wait read-only for a previously queued Codex Desktop request without resending the prompt. Use timeoutSeconds=0 for an instant non-blocking status check, or run the returned `wait_command` in a background task so the user can keep chatting while waiting.",
+      "Wait for an existing request. timeoutSeconds=0 polls once.",
     inputSchema: {
       type: "object",
       properties: {
@@ -703,7 +703,7 @@ const TOOLS = [
   },
 ];
 
-async function handleToolCall(name, args = {}) {
+export async function handleToolCall(name, args = {}) {
   if (name === "codex_list_threads") {
     const bindings = await loadBindings();
     const limit = Math.max(1, Math.min(50, Number(args.limit) || 15));
@@ -803,15 +803,17 @@ async function handleToolCall(name, args = {}) {
     const tid = resolved.threadId;
     const sessionFile = await findSessionFile(tid);
 
-    // Guard against accidentally duplicating an already in-flight request
-    const existingPending = pendingRequests.get(tid);
+    // Recheck after asynchronous log reads. Reserve the thread before yielding to queue.
+    let existingPending = pendingRequests.get(tid);
     if (existingPending && !args.force) {
       const checkTracker = new ReplyTracker(tid, existingPending.requestId);
       const quickCheck = await waitForReply(sessionFile, checkTracker, 0,
         existingPending.sessionFile === sessionFile ? existingPending.startOffset : 0);
-      if (quickCheck.status === "completed" || quickCheck.status === "failed") {
+      if (pendingRequests.get(tid) === existingPending && ["completed", "failed"].includes(quickCheck.status)) {
         pendingRequests.delete(tid);
-      } else {
+      }
+      existingPending = pendingRequests.get(tid);
+      if (existingPending) {
         return {
           status: "in_flight",
           thread_id: tid,
@@ -829,8 +831,7 @@ async function handleToolCall(name, args = {}) {
     const imagePaths = materializeImages(args.images, path.join(getCodexHome(), "bridge-uploads"));
     const finalMessage = appendImagePathsToMessage(args.message, imagePaths);
 
-    const startOffset = (await fsp.stat(sessionFile)).size;
-    await enqueueMessage(tid, requestId, finalMessage);
+    const startOffset = fs.statSync(sessionFile).size;
     pendingRequests.set(tid, {
       requestId,
       sessionFile,
@@ -839,6 +840,13 @@ async function handleToolCall(name, args = {}) {
       cwd: args.cwd || resolved.matchedPath || null,
       startedAt: new Date().toISOString(),
     });
+
+    try {
+      await enqueueMessage(tid, requestId, finalMessage);
+    } catch (err) {
+      if (pendingRequests.get(tid)?.requestId === requestId) pendingRequests.delete(tid);
+      throw err;
+    }
 
     if (timeoutSeconds === 0) {
       return {
@@ -856,7 +864,7 @@ async function handleToolCall(name, args = {}) {
     const tracker = new ReplyTracker(tid, requestId);
     const res = await waitForReply(sessionFile, tracker, timeoutSeconds, startOffset);
     if (res.status === "completed" || res.status === "failed") {
-      pendingRequests.delete(tid);
+      if (pendingRequests.get(tid)?.requestId === requestId) pendingRequests.delete(tid);
       return {
         ...res,
         binding_source: resolved.source,
@@ -892,10 +900,11 @@ async function handleToolCall(name, args = {}) {
       );
     }
 
-    const sessionFile = await findSessionFile(tid);
+    const pending = pendingRequests.get(tid);
+    const sessionFile = args.timeoutSeconds !== 0 && pending?.requestId === reqId && fs.existsSync(pending.sessionFile)
+      ? pending.sessionFile : await findSessionFile(tid);
     const timeoutSeconds = clampTimeout(args.timeoutSeconds, 120);
     const tracker = new ReplyTracker(tid, reqId);
-    const pending = pendingRequests.get(tid);
     const offset = pending?.requestId === reqId && pending.sessionFile === sessionFile ? pending.startOffset : 0;
     const res = await waitForReply(sessionFile, tracker, timeoutSeconds, offset);
     if (res.status === "completed" || res.status === "failed") {
@@ -952,7 +961,7 @@ async function runWaitCli(argv) {
   process.exit(result.status === "completed" ? 0 : 2);
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv.includes("--wait")) {
     runWaitCli(process.argv.slice(2)).catch((err) => {
       process.stdout.write(

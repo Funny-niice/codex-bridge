@@ -175,9 +175,9 @@ test("buildIndexedList numbers sessions and deduplicates Codex bindings from rec
   };
   const { items } = buildIndexedList(agy, codex);
   assert.equal(items.length, 3);
-  assert.deepEqual(items[0], { index: "a1", target: "agy", selector: "agy-1", display: "rxjh-guaji" });
+  assert.deepEqual(items[0], { index: "a1", target: "agy", selector: "agy-1", display: "rxjh" });
   assert.deepEqual(items[1], { index: "c1", target: "codex", selector: "t-fanli", display: "fanli" });
-  assert.deepEqual(items[2], { index: "c2", target: "codex", selector: "t-other", display: "新任务" });
+  assert.deepEqual(items[2], { index: "c2", target: "codex", selector: "t-other", display: "other" });
 });
 
 test("compact and full lists separate agent numbers and retain routing IDs", () => {
@@ -191,9 +191,9 @@ test("compact and full lists separate agent numbers and retain routing IDs", () 
     discoveredSessions: [{ threadId: "recent", cwd: "D:\\work\\other", threadName: "新任务" }],
   };
   const compact = buildIndexedList(agy, codex);
-  assert.deepEqual(compact.agyLines, ["- **[a1]** `demo` (`busy`)"]);
+  assert.deepEqual(compact.agyLines, ["- **[a1]** `demo` (`运行中`)"]);
   assert.deepEqual(compact.codexBoundLines, ["- **[c1]** `demo`"]);
-  assert.deepEqual(compact.codexRecentLines, ["- **[c2]** `新任务`"]);
+  assert.deepEqual(compact.codexRecentLines, ["- **[c2]** `other`"]);
   assert.equal(compact.items[1].selector, id);
   const full = buildIndexedList(agy, codex, { full: true });
   assert.deepEqual(full.items.map(x => x.index), ["a1", "a2", "c1", "c2"]);
@@ -260,6 +260,23 @@ test("reply attachments require explicit local references and enforce type, size
   assert.equal(files[0].image, true);
   assert.equal(files[1].image, false);
   assert.deepEqual(skipped.map(s => s.split("（")[0]), ["relative.txt", "secret.exe", "big.zip", "gone.txt", "d.json"]);
+});
+
+test("sensitive attachments are blocked via direct paths and directory links", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "dt-home-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.mock.method(os, "homedir", () => home);
+  for (const name of [".ssh", ".codex", ".codex-other"]) {
+    fs.mkdirSync(path.join(home, name));
+    fs.writeFileSync(path.join(home, name, "data.json"), "{}");
+  }
+  fs.symlinkSync(path.join(home, ".codex"), path.join(home, "alias"), "junction");
+  const refs = [".ssh", ".codex", "alias", ".codex-other"].map(name => path.join(home, name, "data.json"));
+  refs.push(fileURLToPath(new URL("../package.json", import.meta.url)));
+  const { files, skipped } = parseReplyAttachments(refs.map(f => "[[file:" + f + "]]").join("\n"));
+  assert.deepEqual(files.map(f => f.file), [fs.realpathSync(refs[3])]);
+  assert.equal(skipped.length, 4);
+  for (const item of skipped) assert.match(item, /禁止访问敏感目录/);
 });
 
 test("first agy_ask respects the configured wait budget", async (t) => {

@@ -1,0 +1,6 @@
+{
+  "command": "node",
+  "args": ["../../dist/sidecar.mjs"],
+  "restart_policy": "on-failure",
+  "display_name": "Codex Bridge"
+}

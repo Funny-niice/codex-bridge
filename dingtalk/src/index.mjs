@@ -120,7 +120,7 @@ const HELP_TEXT = [
   "- `/list full`：查看离线会话、完整路径与 ID",
   "- `/use a1` 切换到 Antigravity，`/use c1` 切换到 Codex，可附带问题",
   "- `/codex [#项目或ID]`：切换到 Codex（可带问题，切换后直接发消息即可持续对话）",
-  "- `/agy [#标签或ID]`：切换到 Antigravity 活窗口（可带问题，需先开启 `/agy-inbox`）",
+  "- `/agy [#标签或ID]`：切换到 Antigravity 会话（可带问题）",
   "- 直接发消息（无前缀）：继续与当前锁定的 Agent 和会话对话",
 ].join("\n");
 
@@ -215,6 +215,7 @@ async function replyWithAttachments(ctx, title, reply) {
 async function downloadDingTalkImage(downloadCode, robotCode) {
   const token = await getOpenApiAccessToken();
   const dlRes = await fetch("https://api.dingtalk.com/v1.0/robot/messageFiles/download", {
+    signal: AbortSignal.timeout(15000),
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -227,7 +228,7 @@ async function downloadDingTalkImage(downloadCode, robotCode) {
     throw new Error(`获取钉钉图片下载链接失败 (${dlRes.status}): ${JSON.stringify(dlData)}`);
   }
 
-  const fileRes = await fetch(dlData.downloadUrl);
+  const fileRes = await fetch(dlData.downloadUrl, { signal: AbortSignal.timeout(30000) });
   if (!fileRes.ok) {
     throw new Error(`下载钉钉图片失败 (${fileRes.status})`);
   }
@@ -251,6 +252,7 @@ async function replyMessage(ctx, title, markdownText, note = "") {
   if (ctx.webhook && !isWebhookExpired(ctx.webhookExpiredTime)) {
     try {
       const res = await fetch(ctx.webhook, {
+        signal: AbortSignal.timeout(15000),
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -282,21 +284,14 @@ function routeDisplay(route, items, full = false) {
 async function formatListSummary(activeRoute, { full = false } = {}) {
   const targetName = activeRoute?.target === "agy" ? "Antigravity (/agy)" : "Codex Desktop (/codex)";
 
-  let agyRes = null;
-  let agyErr = "";
-  try {
-    agyRes = await callMcpTool(AGY_BRIDGE_MCP, "agy_list_sessions", {}, 15000);
-  } catch (err) {
-    agyErr = err.message;
-  }
-
-  let codexRes = null;
-  let codexErr = "";
-  try {
-    codexRes = await callMcpTool(CODEX_BRIDGE_MCP, "codex_list_threads", { limit: 15 }, 15000);
-  } catch (err) {
-    codexErr = err.message;
-  }
+  const [agy, codex] = await Promise.allSettled([
+    callMcpTool(AGY_BRIDGE_MCP, "agy_list_sessions", {}, 15000),
+    callMcpTool(CODEX_BRIDGE_MCP, "codex_list_threads", { limit: 15 }, 15000),
+  ]);
+  const agyErr = agy.reason?.message;
+  const codexErr = codex.reason?.message;
+  const agyRes = agy.value;
+  const codexRes = codex.value;
 
   const { items, agyLines, codexBoundLines, codexRecentLines } = buildIndexedList(agyRes, codexRes, { full });
   const display = routeDisplay(activeRoute, items, full) || "默认/自动";
@@ -309,16 +304,18 @@ async function formatListSummary(activeRoute, { full = false } = {}) {
   if (agyErr) {
     lines.push(`- 查询失败 (${agyErr})`);
   } else if (agyLines.length === 0) {
-    lines.push("- （暂无，请先在 Antigravity 窗口运行 `/agy-inbox`）");
+    lines.push("- （暂无，请检查 Antigravity Sidecar）");
   } else {
     lines.push(...agyLines);
   }
 
-  lines.push("", "**Codex Desktop (`/codex`)**:");
+  lines.push("", "**Codex (`/codex`)**:");
   if (codexErr) {
     lines.push(`- 查询失败 (${codexErr})`);
   } else if (codexBoundLines.length === 0 && codexRecentLines.length === 0) {
     lines.push("- （未发现活跃会话）");
+  } else if (!full) {
+    lines.push(...codexBoundLines, ...codexRecentLines);
   } else {
     if (codexBoundLines.length > 0) {
       lines.push("已绑定项目:", ...codexBoundLines);
@@ -459,6 +456,7 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       saveChatRoute(chatKey, cmd.target, cmd.selector, cmd.display);
     }
 
+    const routeVersion = loadChatRoutes()[chatKey]?.updatedAt;
     const imagePaths = [];
     for (const code of downloadCodes.slice(0, 10)) {
       imagePaths.push(await downloadDingTalkImage(code, ctx.robotCode));
@@ -478,7 +476,7 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       maxWaitSeconds: MAX_WAIT_SECONDS,
     });
     const resolved = agy ? result?.sessionId : result?.thread_id;
-    if (resolved && !cmd.selector) {
+    if (resolved && !cmd.selector && loadChatRoutes()[chatKey]?.updatedAt === routeVersion) {
       saveChatRoute(chatKey, cmd.target, resolved, display);
     }
     const title = agy ? "Antigravity" : "Codex";
@@ -486,10 +484,13 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       await replyWithAttachments(ctx, title + " 回复", result.reply || "（空回复）");
     } else {
       const status = result?.status || "unknown";
-      const pending = ["pending", "queued", "timeout", "in_flight"].includes(status);
-      const hint = pending
-        ? `⏳ 仍在处理中（状态：\`${status}\`），请稍后再问。`
-        : `未能完成请求（状态：\`${status}\`），请检查目标会话。`;
+      const hint = status === "offline"
+        ? "Sidecar 已离线，消息可能已送达，请检查原会话，勿重复发送。"
+        : status === "in_flight"
+          ? "⚠️ 上一条任务尚未完成，本条消息未发送，请稍后重发。"
+          : ["pending", "queued", "timeout"].includes(status)
+            ? `⏳ 仍在处理中（状态：\`${status}\`），请稍后再问。`
+            : `未能完成请求（状态：\`${status}\`），请检查目标会话。`;
       await replyMessage(ctx, title + " 状态", hint);
     }
   } catch (err) {
