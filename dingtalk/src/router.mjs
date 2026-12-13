@@ -57,7 +57,7 @@ export function extractImageDownloadCodes(data) {
       codes.push(val.trim());
     }
   };
-  if (data?.content?.downloadCode) {
+  if (data?.msgtype === "picture" && data?.content?.downloadCode) {
     add(data.content.downloadCode);
   }
   if (Array.isArray(data?.content?.richText)) {

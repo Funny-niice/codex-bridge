@@ -218,6 +218,10 @@ test("extractImageDownloadCodes handles picture and richText payloads", () => {
     ["code-1"]
   );
   assert.deepEqual(
+    extractImageDownloadCodes({ msgtype: "audio", content: { downloadCode: "audio-1", recognition: "你好" } }),
+    []
+  );
+  assert.deepEqual(
     extractImageDownloadCodes({
       msgtype: "richText",
       content: {
