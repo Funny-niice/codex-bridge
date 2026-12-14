@@ -15,6 +15,7 @@ import {
   parseCommand,
   parseReplyAttachments,
   resolveCodexSelector,
+  sanitizeDingTalkMarkdown,
 } from "../src/router.mjs";
 
 const AGY_MCP = fileURLToPath(new URL("../../dist/agy-mcp-server.mjs", import.meta.url));
@@ -158,8 +159,21 @@ test("extractMessageText and #target selector support richText and audio message
   assert.deepEqual(parseCommand("use 1 hello"), { kind: "use", index: "1", message: "hello" });
   assert.deepEqual(parseCommand("／use 3"), { kind: "use", index: "3", message: "" });
   assert.deepEqual(parseCommand("／list"), { kind: "list", full: false });
+  assert.deepEqual(parseCommand("/cardtest"), { kind: "cardtest" });
   assert.equal(parseCommand("user 1 hello", { target: "codex" }).kind, "ask");
   assert.deepEqual(parseCommand("/use 3 帮我看看"), { kind: "use", index: "3", message: "帮我看看" });
+});
+
+test("sanitizeDingTalkMarkdown strips local file:// links while keeping web links and images", () => {
+  const input = [
+    "已修改 [router.mjs](file:///d:/CodexProject/Agent-bridge/dingtalk/src/router.mjs#L10-L20)",
+    "与 [index.mjs:L5](file:///d:/CodexProject/Agent-bridge/dingtalk/src/index.mjs#L5)，",
+    "参考 [官网](https://example.com) 和 ![图](file:///C:/a.png)。",
+  ].join("");
+  assert.equal(
+    sanitizeDingTalkMarkdown(input),
+    "已修改 `router.mjs:L10-L20`与 `index.mjs:L5`，参考 [官网](https://example.com) 和 ![图](file:///C:/a.png)。"
+  );
 });
 
 test("buildIndexedList numbers sessions and deduplicates Codex bindings from recent", () => {

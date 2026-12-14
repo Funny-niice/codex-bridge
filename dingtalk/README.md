@@ -36,6 +36,7 @@ npm start
 - `/codex @<threadId或项目路径> <问题>`：发给指定 Codex 会话
 - `/agy <问题>`：发给选中的 Antigravity 会话。按[主文档](../README.md#双向通信)启用 Sidecar 后，可直接向已有会话发送消息。默认列表显示最近 8 个，`/list full` 显示全部。钉钉白名单内的用户能访问这些会话，请仅授权可信人员。
 - `/agy @<label|cwd|sessionId> <问题>`：发给指定 Antigravity 窗口
+- `/cardtest`：测试可选的钉钉互动卡片模板（需先配置 `DINGTALK_CARD_TEMPLATE_ID`）
 - `/help`：显示指令帮助
 
 ## 4. 回传附件
@@ -50,3 +51,8 @@ npm start
 裸路径不会触发上传。每次最多 5 个文件，每个不超过 20 MB。允许图片 png、jpg、jpeg、gif、webp、bmp，以及文件 pdf、txt、md、log、csv、json、zip、docx、xlsx、pptx。钉钉可能另有限制。失败项会在文字末尾说明。显式标记会自动上传，请仅向可信账号开放，避免在回复中引用私密文件。
 
 新图片写入时会清理同一上传目录中修改时间超过 7 天的普通文件。请勿在上传目录长期保存资料。
+
+## 5. 可选互动卡片与可读性
+
+- 网关默认使用普通 Markdown 回复，并自动把不可点击的本地 `file:///` 链接精简为 `` `文件名:行号` ``。
+- 若需更好的表格与代码块高亮渲染，可在钉钉开放平台「卡片平台」创建包含富文本变量 `markdown` 的消息卡片模板并发布，将模板 ID 填入本机 `.env` 的 `DINGTALK_CARD_TEMPLATE_ID`（投递失败时自动降级回普通 Markdown）。

@@ -101,6 +101,9 @@ export function parseCommand(rawText, activeRoute = {}) {
   if (lower === "/list" || lower === "/status" || lower === "list" || lower === "status") {
     return { kind: "list", full: false };
   }
+  if (lower === "/cardtest" || lower === "cardtest") {
+    return { kind: "cardtest" };
+  }
 
   // `use a1` is also accepted without the slash, which some DingTalk clients drop.
   const useMatch = /^\/?use\s+([a-z]?\d+)(?:\s+([\s\S]*))?$/i.exec(text);
@@ -133,6 +136,16 @@ export function parseCommand(rawText, activeRoute = {}) {
 
 export function compactName(value) {
   return value.replace(/([\da-f]{8})-(?:[\da-f]{4}-){3}[\da-f]{12}/gi, "$1…");
+}
+
+export function sanitizeDingTalkMarkdown(text) {
+  return String(text ?? "").replace(
+    /(?<!!)\[([^\]\r\n]+)\]\(file:\/\/\/[^)\r\n#]+(?:#(L\d+(?:-L\d+)?))?\)/gi,
+    (_, label, lines) => {
+      const clean = label.trim().replace(/^`|`$/g, "");
+      return lines && !clean.includes(lines) ? `\`${clean}:${lines}\`` : `\`${clean}\``;
+    }
+  );
 }
 
 function truncateText(text, maxLen = 18) {

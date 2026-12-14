@@ -16,6 +16,7 @@ import {
   isWebhookExpired,
   parseCommand,
   parseReplyAttachments,
+  sanitizeDingTalkMarkdown,
   MAX_REPLY_BYTES,
 } from "./router.mjs";
 import crypto from "node:crypto";
@@ -27,6 +28,9 @@ loadDotEnv(path.join(ROOT, ".env"));
 const CLIENT_ID = (process.env.DINGTALK_CLIENT_ID || "").trim();
 const CLIENT_SECRET = (process.env.DINGTALK_CLIENT_SECRET || "").trim();
 const DEFAULT_TARGET = (process.env.DEFAULT_TARGET || "codex").trim().toLowerCase();
+const CARD_TEMPLATE_ID = (process.env.DINGTALK_CARD_TEMPLATE_ID || "").trim();
+const CARD_TITLE_KEY = (process.env.DINGTALK_CARD_TITLE_KEY || "title").trim();
+const CARD_CONTENT_KEY = (process.env.DINGTALK_CARD_CONTENT_KEY || "content").trim();
 const DEFAULT_CODEX_THREAD = (process.env.DEFAULT_CODEX_THREAD || "").trim();
 const DEFAULT_AGY_TARGET = (process.env.DEFAULT_AGY_TARGET || "").trim();
 const MAX_WAIT_SECONDS = Math.max(0, Number.parseInt(process.env.MAX_WAIT_SECONDS || "0", 10) || 0);
@@ -177,6 +181,58 @@ async function sendRobotMessage(ctx, msgKey, params) {
   }
 }
 
+async function sendInteractiveCard(ctx, title, content) {
+  const token = await getOpenApiAccessToken();
+  const robotCode = ctx.robotCode || CLIENT_ID;
+  const isGroup = ctx.conversationType === "2" && ctx.conversationId;
+  const openSpaceId = isGroup
+    ? `dtv1.card//im_group.${ctx.conversationId}`
+    : `dtv1.card//im_robot.${ctx.senderStaffId}`;
+  const body = {
+    cardTemplateId: CARD_TEMPLATE_ID,
+    outTrackId: `card_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`,
+    callbackType: "STREAM",
+    cardData: {
+      cardParamMap: {
+        title: String(title),
+        content: String(content),
+        markdown: String(content),
+        msgContent: String(content),
+        text: String(content),
+        sys_full_json_obj: JSON.stringify({ config: { autoLayout: true } }),
+        [CARD_TITLE_KEY]: String(title),
+        [CARD_CONTENT_KEY]: String(content),
+      },
+    },
+    openSpaceId,
+    ...(isGroup
+      ? {
+          imGroupOpenSpaceModel: { supportForward: true, lastMessageI18n: { ZH_CN: String(title) } },
+          imGroupOpenDeliverModel: { robotCode },
+        }
+      : {
+          userId: ctx.senderStaffId,
+          userIdType: 1,
+          imRobotOpenSpaceModel: { supportForward: true, lastMessageI18n: { ZH_CN: String(title) } },
+          imRobotOpenDeliverModel: { spaceType: "IM_ROBOT", robotCode },
+        }),
+  };
+
+  const res = await fetch("https://api.dingtalk.com/v1.0/card/instances/createAndDeliver", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-acs-dingtalk-access-token": token,
+    },
+    signal: AbortSignal.timeout(15000),
+    body: JSON.stringify(body),
+  });
+  const result = await res.json().catch(() => ({}));
+  if (!res.ok || result.errcode || result.code) {
+    throw new Error(`卡片投放失败 (${res.status}): ${JSON.stringify(result)}`);
+  }
+}
+
 async function sendAttachment(ctx, { file, name, image, type }) {
   const token = await getOpenApiAccessToken();
   const data = await fs.promises.readFile(file);
@@ -243,11 +299,21 @@ async function downloadDingTalkImage(downloadCode, robotCode) {
 }
 
 async function replyMessage(ctx, title, markdownText, note = "") {
+  const sanitized = sanitizeDingTalkMarkdown(markdownText);
   const maxLen = 15000 - note.length - 20;
   const text = (
-    markdownText.length > maxLen
-      ? markdownText.slice(0, maxLen) + "\n\n...(内容过长已截断)"
-      : markdownText) + note;
+    sanitized.length > maxLen
+      ? sanitized.slice(0, maxLen) + "\n\n...(内容过长已截断)"
+      : sanitized) + note;
+
+  if (CARD_TEMPLATE_ID) {
+    try {
+      await sendInteractiveCard(ctx, title, text);
+      return;
+    } catch (err) {
+      console.warn(`[dingtalk-bridge] 互动卡片发送失败，降级普通回复: ${err.message}`);
+    }
+  }
 
   if (ctx.webhook && !isWebhookExpired(ctx.webhookExpiredTime)) {
     try {
@@ -409,6 +475,23 @@ client.registerCallbackListener(TOPIC_ROBOT, async (res) => {
       const { summary, items } = await formatListSummary(activeRoute, { full: cmd.full });
       saveLastList(chatKey, items);
       await replyMessage(ctx, "会话列表", summary);
+      return;
+    }
+
+    if (cmd.kind === "cardtest") {
+      if (!CARD_TEMPLATE_ID) {
+        await replyMessage(ctx, "未配置卡片模板", "请先在 `dingtalk/.env` 中设置 `DINGTALK_CARD_TEMPLATE_ID`。");
+        return;
+      }
+      try {
+        await sendInteractiveCard(
+          ctx,
+          "Codex · Agent-bridge",
+          "互动卡片测试成功。\n\n- **状态**：已连通 `createAndDeliver`\n- **排版**：支持列表与表格对比\n\n| 文件 | 说明 |\n|---|---|\n| `router.mjs` | 路由与精简列表 |\n| `index.mjs` | 钉钉网关与卡片 |"
+        );
+      } catch (err) {
+        await replyMessage(ctx, "卡片测试失败", `❌ ${err.message || String(err)}`);
+      }
       return;
     }
 
